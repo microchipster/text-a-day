@@ -1,0 +1,5 @@
+[
+  {"id":"science-ecosystem","title":"Ecosystem balance","body":"An ecosystem stays stable when energy flow and species interactions remain in balance.","metadata":{"branch":"biology"}},
+  {"id":"science-orbit","title":"Orbit mechanics","body":"Objects orbit when gravity curves their path into a steady fall around a larger body.","metadata":{"branch":"physics"}},
+  {"id":"science-plate","title":"Plate tectonics","body":"Earth's surface shifts because large tectonic plates move over the mantle.","metadata":{"branch":"geology"}}
+]

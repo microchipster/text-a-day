@@ -1,0 +1,41 @@
+package store
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"textaday/internal/model"
+)
+
+func TestStorePersistsSelectionsAndFeedback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	spec := model.StreamSpec{ID: "stream", Name: "Stream", Schedule: model.ScheduleSpec{DailyAt: "09:00", Timezone: "UTC"}}
+	if err := st.RegisterSpec(spec); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if err := st.SetRoom(model.RoomState{StreamID: "stream", RoomID: "!room"}); err != nil {
+		t.Fatalf("set room: %v", err)
+	}
+	selectedAt := time.Date(2026, 7, 6, 9, 0, 0, 0, time.UTC)
+	if err := st.RecordSelection(model.SelectionRecord{StreamID: "stream", RoomID: "!room", ItemID: "item", Status: "shown", SelectedAt: selectedAt, ShownAt: selectedAt}); err != nil {
+		t.Fatalf("record selection: %v", err)
+	}
+	if err := st.RecordFeedback(model.FeedbackRecord{StreamID: "stream", ItemID: "item", Score: 1, Note: "good"}); err != nil {
+		t.Fatalf("record feedback: %v", err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if got := len(reopened.RecentSelections("stream", 10)); got != 1 {
+		t.Fatalf("expected 1 selection, got %d", got)
+	}
+	if got := len(reopened.RecentFeedback("stream", 10)); got != 1 {
+		t.Fatalf("expected 1 feedback, got %d", got)
+	}
+}

@@ -1,0 +1,5 @@
+[
+  {"id":"lang-001","title":"bonjour","body":"hello; good day","messages":["bonjour - hello","Example: Bonjour, comment ca va?"],"metadata":{"language":"French"}},
+  {"id":"lang-002","title":"gracias","body":"thank you","messages":["gracias - thank you","Example: Gracias por tu ayuda."],"metadata":{"language":"Spanish"}},
+  {"id":"lang-003","title":"arigato","body":"thank you","messages":["arigato - thank you","Example: Arigato gozaimasu."],"metadata":{"language":"Japanese"}}
+]

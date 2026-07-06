@@ -1,0 +1,5 @@
+[
+  {"id":"math-derivative","title":"Derivative","body":"A derivative measures how fast a function changes at a point.","metadata":{"branch":"calculus"}},
+  {"id":"math-bayes","title":"Bayes' rule","body":"Bayes' rule updates probability after observing new evidence.","metadata":{"branch":"probability"}},
+  {"id":"math-matrix","title":"Matrix multiplication","body":"Matrix multiplication combines rows and columns to transform vectors.","metadata":{"branch":"linear algebra"}}
+]

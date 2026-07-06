@@ -1,0 +1,5 @@
+[
+  {"id":"news-tech","title":"Tech brief","body":"Open source tooling keeps improving agent workflows, with practical updates across build systems and developer tooling.","metadata":{"section":"technology"}},
+  {"id":"news-science","title":"Science brief","body":"Researchers reported a small but meaningful result that sharpened an existing theory instead of replacing it.","metadata":{"section":"science"}},
+  {"id":"news-world","title":"World brief","body":"A regional policy shift changed how local services are delivered, with early reactions still mixed.","metadata":{"section":"world"}}
+]

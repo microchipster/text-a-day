@@ -1,0 +1,75 @@
+package poster
+
+import (
+	"context"
+	"fmt"
+	"sync"
+
+	"textaday/internal/model"
+)
+
+type RoomManager interface {
+	EnsureSpace(ctx context.Context, name string) (string, error)
+	EnsureRoom(ctx context.Context, spec model.StreamSpec) (string, error)
+	AddRoomToSpace(ctx context.Context, spaceID, roomID string) error
+	RemoveRoomFromSpace(ctx context.Context, spaceID, roomID string) error
+	LeaveRoom(ctx context.Context, roomID string) error
+	InviteUser(ctx context.Context, roomID, userID string) error
+}
+
+type Poster interface {
+	RoomManager
+	Post(ctx context.Context, post model.Post) error
+}
+
+type MemoryPoster struct {
+	mu    sync.Mutex
+	seq   int
+	space map[string]string
+	room  map[string]string
+	Posts []model.Post
+}
+
+func NewMemoryPoster() *MemoryPoster {
+	return &MemoryPoster{space: map[string]string{}, room: map[string]string{}}
+}
+
+func (p *MemoryPoster) EnsureSpace(_ context.Context, name string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if id, ok := p.space[name]; ok {
+		return id, nil
+	}
+	p.seq++
+	id := fmt.Sprintf("!space-%d", p.seq)
+	p.space[name] = id
+	return id, nil
+}
+
+func (p *MemoryPoster) EnsureRoom(_ context.Context, spec model.StreamSpec) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if spec.ID != "" {
+		if id, ok := p.room[spec.ID]; ok {
+			return id, nil
+		}
+	}
+	p.seq++
+	id := fmt.Sprintf("!room-%d", p.seq)
+	if spec.ID != "" {
+		p.room[spec.ID] = id
+	}
+	return id, nil
+}
+
+func (p *MemoryPoster) AddRoomToSpace(context.Context, string, string) error      { return nil }
+func (p *MemoryPoster) RemoveRoomFromSpace(context.Context, string, string) error { return nil }
+func (p *MemoryPoster) LeaveRoom(context.Context, string) error                   { return nil }
+func (p *MemoryPoster) InviteUser(context.Context, string, string) error          { return nil }
+
+func (p *MemoryPoster) Post(_ context.Context, post model.Post) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.Posts = append(p.Posts, post)
+	return nil
+}

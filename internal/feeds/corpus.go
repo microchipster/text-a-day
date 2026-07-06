@@ -1,0 +1,140 @@
+package feeds
+
+import (
+	"context"
+	"encoding/csv"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"textaday/internal/model"
+)
+
+type CorpusSource struct {
+	Spec model.SourceSpec
+}
+
+func (c *CorpusSource) Describe() string { return c.Spec.Kind }
+
+func (c *CorpusSource) Candidates(_ context.Context, state model.StreamState) ([]model.Candidate, model.StreamState, error) {
+	path := c.Spec.Path
+	if path == "" {
+		return nil, state, fmt.Errorf("%s source missing path", c.Spec.Kind)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, state, err
+	}
+	defer file.Close()
+
+	reader := csv.NewReader(file)
+	reader.FieldsPerRecord = -1
+	records, err := reader.ReadAll()
+	if err != nil {
+		return nil, state, err
+	}
+	skipWords := loadSkipWords(c.Spec.KnownWordsPath, c.Spec.ExcludedPath)
+	items := make([]model.Candidate, 0, len(records))
+	for i, record := range records {
+		if len(record) == 0 {
+			continue
+		}
+		candidate := c.recordToCandidate(i, record)
+		if candidate.ItemID == "" {
+			continue
+		}
+		if shouldSkipCorpusCandidate(candidate, skipWords, c.Spec.Kind) {
+			continue
+		}
+		items = append(items, candidate)
+		if c.Spec.Limit > 0 && len(items) >= c.Spec.Limit {
+			break
+		}
+	}
+	return items, state, nil
+}
+
+func (c *CorpusSource) recordToCandidate(index int, record []string) model.Candidate {
+	kind := NormalizeKind(c.Spec.Kind)
+	itemID := strings.TrimSpace(record[0])
+	if itemID == "" {
+		itemID = filepath.Base(c.Spec.Path) + fmt.Sprintf("-%d", index)
+	}
+	switch kind {
+	case "quote_csv", "quote":
+		quote := field(record, 1)
+		author := field(record, 2)
+		return model.Candidate{SourceID: c.Spec.Path, ItemID: itemID, Title: author, Body: quote, Weight: 1 + c.Spec.WeightBias, Metadata: map[string]string{"author": author}}
+	case "vocab_csv", "vocab":
+		word := field(record, 1)
+		meaning := field(record, 2)
+		sentence := field(record, 3)
+		body := strings.TrimSpace(strings.Join([]string{meaning, sentence}, "\n\n"))
+		return model.Candidate{SourceID: c.Spec.Path, ItemID: itemID, Title: word, Body: body, Weight: 1 + c.Spec.WeightBias, Metadata: map[string]string{"word": word, "meaning": meaning, "sentence": sentence}}
+	case "anki_csv", "anki":
+		front := field(record, 0)
+		back := field(record, 1)
+		tags := []string{}
+		if len(record) > 2 && record[2] != "" {
+			tags = strings.FieldsFunc(record[2], func(r rune) bool { return r == ',' || r == ' ' || r == ';' })
+		}
+		return model.Candidate{SourceID: c.Spec.Path, ItemID: itemID, Title: front, Body: back, Weight: 1 + c.Spec.WeightBias, Tags: tags}
+	default:
+		return model.Candidate{SourceID: c.Spec.Path, ItemID: itemID, Title: field(record, 1), Body: strings.Join(record[1:], "\n"), Weight: 1 + c.Spec.WeightBias}
+	}
+}
+
+func field(record []string, idx int) string {
+	if idx < 0 || idx >= len(record) {
+		return ""
+	}
+	return strings.TrimSpace(record[idx])
+}
+
+func loadSkipWords(paths ...string) map[string]struct{} {
+	set := map[string]struct{}{}
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			word := normalizeWord(line)
+			if word == "" {
+				continue
+			}
+			set[word] = struct{}{}
+		}
+	}
+	return set
+}
+
+func shouldSkipCorpusCandidate(candidate model.Candidate, skipWords map[string]struct{}, kind string) bool {
+	if len(skipWords) == 0 {
+		return false
+	}
+	if _, ok := skipWords[normalizeWord(candidate.ItemID)]; ok {
+		return true
+	}
+	if _, ok := skipWords[normalizeWord(candidate.Title)]; ok {
+		return true
+	}
+	if strings.Contains(strings.ToLower(kind), "vocab") {
+		if word, ok := candidate.Metadata["word"]; ok {
+			if _, skip := skipWords[normalizeWord(word)]; skip {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeWord(text string) string {
+	text = strings.ToLower(strings.TrimSpace(text))
+	text = strings.Trim(text, ",.;:!?\"'()[]{}")
+	return text
+}

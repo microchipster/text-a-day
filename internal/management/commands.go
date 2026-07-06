@@ -1,0 +1,248 @@
+package management
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"textaday/internal/model"
+)
+
+type ControlPlane interface {
+	Status() model.Status
+	RunStream(ctx context.Context, streamID string, now time.Time) (string, error)
+	RecentSelections(streamID string, limit int) []model.SelectionRecord
+	RecentFeedback(streamID string, limit int) []model.FeedbackRecord
+	Streams() []model.StreamSpec
+	ConfiguredStream(streamID string) (model.StreamSpec, bool)
+	RegisterStream(ctx context.Context, spec model.StreamSpec) error
+	UpdateStreamSource(ctx context.Context, streamID string, source model.SourceSpec) error
+	DeployStream(ctx context.Context, streamID string) error
+	RemoveStream(ctx context.Context, streamID string) error
+	Uninstall(ctx context.Context) error
+	EnsureRoom(ctx context.Context, spec model.StreamSpec) (string, error)
+	SetRoom(ctx context.Context, streamID, roomID, spaceID string) error
+	InviteUser(ctx context.Context, streamID, userID string) error
+	RecordFeedback(ctx context.Context, rec model.FeedbackRecord) error
+}
+
+type Handler struct {
+	cp ControlPlane
+}
+
+func New(cp ControlPlane) *Handler { return &Handler{cp: cp} }
+
+func (h *Handler) Handle(ctx context.Context, input string, now time.Time) (string, error) {
+	fields := strings.Fields(strings.TrimSpace(input))
+	if len(fields) == 0 {
+		return h.help(), nil
+	}
+	switch strings.ToLower(fields[0]) {
+	case "help":
+		return h.help(), nil
+	case "status":
+		return h.status(), nil
+	case "streams":
+		return h.streams(), nil
+	case "run":
+		if len(fields) < 2 {
+			return "usage: run <stream-id>", nil
+		}
+		return h.cp.RunStream(ctx, fields[1], now)
+	case "history":
+		if len(fields) < 2 {
+			return "usage: history <stream-id> [limit]", nil
+		}
+		limit := 10
+		if len(fields) > 2 {
+			if parsed, err := strconv.Atoi(fields[2]); err == nil && parsed > 0 {
+				limit = parsed
+			}
+		}
+		return formatHistory(fields[1], h.cp.RecentSelections(fields[1], limit)), nil
+	case "feedback":
+		if len(fields) < 5 {
+			return "usage: feedback <stream-id> <item-id> <score> <note...>", nil
+		}
+		score, err := strconv.ParseFloat(fields[3], 64)
+		if err != nil {
+			return "invalid score", nil
+		}
+		note := strings.Join(fields[4:], " ")
+		rec := model.FeedbackRecord{StreamID: fields[1], ItemID: fields[2], Score: score, Note: note, Kind: "manual", At: now}
+		if err := h.cp.RecordFeedback(ctx, rec); err != nil {
+			return "record feedback: " + err.Error(), nil
+		}
+		return "feedback recorded", nil
+	case "feedbacks":
+		if len(fields) < 2 {
+			return "usage: feedbacks <stream-id> [limit]", nil
+		}
+		limit := 10
+		if len(fields) > 2 {
+			if parsed, err := strconv.Atoi(fields[2]); err == nil && parsed > 0 {
+				limit = parsed
+			}
+		}
+		return formatFeedback(fields[1], h.cp.RecentFeedback(fields[1], limit)), nil
+	case "create":
+		return h.create(ctx, fields[1:], now)
+	case "source":
+		return h.attachSource(ctx, fields[1:], now)
+	case "invite":
+		return h.invite(ctx, fields[1:], now)
+	case "deploy":
+		if len(fields) < 2 {
+			return "usage: deploy <stream-id>", nil
+		}
+		return h.deploy(ctx, fields[1], now)
+	case "undeploy":
+		if len(fields) < 2 {
+			return "usage: undeploy <stream-id>", nil
+		}
+		return h.undeploy(ctx, fields[1], now)
+	case "uninstall":
+		return h.uninstall(ctx, now)
+	default:
+		return "unknown command; use help", nil
+	}
+}
+
+func (h *Handler) help() string {
+	return strings.Join([]string{
+		"help - show this message",
+		"status - show bot status",
+		"streams - list stream ids",
+		"run <stream-id> - run a single stream immediately",
+		"history <stream-id> [limit] - show recent selections",
+		"feedback <stream-id> <item-id> <score> <note...> - record feedback",
+		"feedbacks <stream-id> [limit] - show recent feedback",
+		"create public <id> <name...> - create a public stream shell",
+		"create private <id> <name...> - create a private stream shell",
+		"deploy <id> - enable and deploy a configured stream",
+		"undeploy <id> - remove a stream from config and state",
+		"uninstall - clean up rooms and remove all config/state",
+		"invite <id> <user-id> - invite a user to a stream room",
+		"source <id> <kind> <path> - attach or replace a source for a stream",
+	}, "\n")
+}
+
+func (h *Handler) status() string {
+	status := h.cp.Status()
+	lines := []string{fmt.Sprintf("streams: %d rooms: %d selections: %d feedback: %d", len(status.Streams), len(status.Rooms), status.Selections, status.Feedback)}
+	for _, stream := range status.Streams {
+		lines = append(lines, fmt.Sprintf("%s room=%s last=%s next=%s due=%v", stream.ID, stream.RoomID, stream.LastRunAt.Format(time.RFC3339), stream.NextRunAt.Format(time.RFC3339), stream.Due))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (h *Handler) streams() string {
+	streams := h.cp.Streams()
+	if len(streams) == 0 {
+		return "no streams configured"
+	}
+	lines := make([]string, 0, len(streams))
+	for _, stream := range streams {
+		lines = append(lines, fmt.Sprintf("%s - %s", stream.ID, stream.Name))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (h *Handler) create(ctx context.Context, args []string, now time.Time) (string, error) {
+	if len(args) < 3 {
+		return "usage: create <public|private> <id> <name...>", nil
+	}
+	kind := strings.ToLower(args[0])
+	streamID := args[1]
+	name := strings.Join(args[2:], " ")
+	if streamID == "" || name == "" {
+		return "stream id and name are required", nil
+	}
+	stream := model.StreamSpec{ID: streamID, Name: name, Kind: model.StreamKind(kind), Room: model.RoomSpec{Name: name, Kind: kind}, Schedule: model.ScheduleSpec{DailyAt: "09:00", Timezone: "UTC"}, Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128}, CreatedAt: now, UpdatedAt: now}
+	stream.Enabled = model.BoolPtr(true)
+	if err := h.cp.RegisterStream(ctx, stream); err != nil {
+		return "register stream: " + err.Error(), nil
+	}
+	roomID, err := h.cp.EnsureRoom(ctx, stream)
+	if err != nil {
+		return "ensure room: " + err.Error(), nil
+	}
+	if err := h.cp.SetRoom(ctx, streamID, roomID, ""); err != nil {
+		return "set room: " + err.Error(), nil
+	}
+	return fmt.Sprintf("created %s stream %s room=%s", kind, streamID, roomID), nil
+}
+
+func (h *Handler) attachSource(ctx context.Context, args []string, now time.Time) (string, error) {
+	if len(args) < 3 {
+		return "usage: source <stream-id> <kind> <path>", nil
+	}
+	streamID := args[0]
+	kind := strings.ToLower(args[1])
+	path := args[2]
+	spec, ok := h.cp.ConfiguredStream(streamID)
+	if !ok {
+		return "unknown stream", nil
+	}
+	spec.Source = model.SourceSpec{Kind: kind, Path: path}
+	spec.UpdatedAt = now
+	if err := h.cp.UpdateStreamSource(ctx, streamID, spec.Source); err != nil {
+		return "attach source: " + err.Error(), nil
+	}
+	return fmt.Sprintf("attached %s source to %s", kind, streamID), nil
+}
+
+func (h *Handler) deploy(ctx context.Context, streamID string, now time.Time) (string, error) {
+	if err := h.cp.DeployStream(ctx, streamID); err != nil {
+		return "deploy: " + err.Error(), nil
+	}
+	return "deployed " + streamID, nil
+}
+
+func (h *Handler) undeploy(ctx context.Context, streamID string, now time.Time) (string, error) {
+	if err := h.cp.RemoveStream(ctx, streamID); err != nil {
+		return "undeploy: " + err.Error(), nil
+	}
+	return "undeployed " + streamID, nil
+}
+
+func (h *Handler) uninstall(ctx context.Context, now time.Time) (string, error) {
+	if err := h.cp.Uninstall(ctx); err != nil {
+		return "uninstall: " + err.Error(), nil
+	}
+	return "uninstalled all streams", nil
+}
+
+func (h *Handler) invite(ctx context.Context, args []string, now time.Time) (string, error) {
+	if len(args) < 2 {
+		return "usage: invite <stream-id> <user-id>", nil
+	}
+	if err := h.cp.InviteUser(ctx, args[0], args[1]); err != nil {
+		return "invite: " + err.Error(), nil
+	}
+	return fmt.Sprintf("invited %s to %s", args[1], args[0]), nil
+}
+
+func formatHistory(streamID string, records []model.SelectionRecord) string {
+	if len(records) == 0 {
+		return "no history"
+	}
+	lines := make([]string, 0, len(records))
+	for _, rec := range records {
+		lines = append(lines, fmt.Sprintf("%s %s %s %s", rec.SelectedAt.Format(time.RFC3339), rec.StreamID, rec.ItemID, rec.Status))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func formatFeedback(streamID string, records []model.FeedbackRecord) string {
+	if len(records) == 0 {
+		return "no feedback"
+	}
+	lines := make([]string, 0, len(records))
+	for _, rec := range records {
+		lines = append(lines, fmt.Sprintf("%s %s %s %.2f %s", rec.At.Format(time.RFC3339), rec.StreamID, rec.ItemID, rec.Score, rec.Note))
+	}
+	return strings.Join(lines, "\n")
+}

@@ -1,0 +1,5 @@
+[
+  {"id":"weather-coastal","title":"Coastal weather","body":"Mild temperatures and a light onshore breeze make for a calm afternoon.","metadata":{"region":"coastal"}},
+  {"id":"weather-inland","title":"Inland weather","body":"A warm, dry day turns cooler after sunset with a small chance of clouds.","metadata":{"region":"inland"}},
+  {"id":"weather-storm","title":"Storm watch","body":"A stronger system may bring brief rain and gusty winds later in the day.","metadata":{"region":"storm"}}
+]

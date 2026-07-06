@@ -1,0 +1,548 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"textaday/internal/config"
+	"textaday/internal/feeds"
+	"textaday/internal/management"
+	"textaday/internal/model"
+	"textaday/internal/poster"
+	"textaday/internal/scheduler"
+	"textaday/internal/selection"
+	"textaday/internal/store"
+)
+
+type Service struct {
+	logger     *log.Logger
+	config     config.Config
+	store      *store.Store
+	poster     poster.Poster
+	selector   *selection.Engine
+	feeds      map[string]feeds.Source
+	manager    *management.Handler
+	location   *time.Location
+	configPath string
+}
+
+func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, error) {
+	if logger == nil {
+		logger = log.New(os.Stdout, "textaday: ", log.LstdFlags|log.LUTC)
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		return nil, err
+	}
+	statePath := filepath.Join(cfg.DataDir, "state.json")
+	st, err := store.Open(statePath)
+	if err != nil {
+		return nil, err
+	}
+	seed := time.Now().UTC().UnixNano()
+	selector := selection.New(seed)
+	loc, err := cfg.Location()
+	if err != nil {
+		return nil, err
+	}
+	svc := &Service{
+		logger:     logger,
+		config:     cfg,
+		store:      st,
+		selector:   selector,
+		feeds:      map[string]feeds.Source{},
+		location:   loc,
+		configPath: configPath,
+	}
+	if cfg.MatrixEnabled() {
+		svc.poster = poster.NewMatrixPoster(cfg.MatrixHomeserver, cfg.MatrixAccessToken, cfg.MatrixUserID, logger)
+	} else {
+		svc.poster = poster.NewMemoryPoster()
+	}
+	svc.manager = management.New(svc)
+	if err := svc.registerConfiguredStreams(ctx); err != nil {
+		return nil, err
+	}
+	return svc, nil
+}
+
+func (s *Service) registerConfiguredStreams(ctx context.Context) error {
+	for _, spec := range s.config.Streams {
+		if !spec.Deployed() {
+			continue
+		}
+		if err := s.RegisterStream(ctx, spec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) Run(ctx context.Context) error {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	if _, err := s.RunDue(ctx, time.Now().UTC()); err != nil {
+		s.logger.Printf("startup run: %v", err)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case now := <-ticker.C:
+			if _, err := s.RunDue(ctx, now.UTC()); err != nil {
+				s.logger.Printf("scheduled run: %v", err)
+			}
+		}
+	}
+}
+
+func (s *Service) RunOnce(ctx context.Context, now time.Time) error {
+	_, err := s.RunDue(ctx, now)
+	return err
+}
+
+func (s *Service) RunDue(ctx context.Context, now time.Time) ([]string, error) {
+	outputs := []string{}
+	streams := s.Streams()
+	sort.Slice(streams, func(i, j int) bool { return streams[i].ID < streams[j].ID })
+	for _, spec := range streams {
+		state := s.store.StreamState(spec.ID)
+		due, planned, err := scheduler.Due(spec, state, now, s.location)
+		if err != nil {
+			return outputs, err
+		}
+		if !due {
+			_ = planned
+			continue
+		}
+		output, err := s.runStream(ctx, spec, now)
+		if err != nil {
+			return outputs, err
+		}
+		outputs = append(outputs, output)
+	}
+	return outputs, nil
+}
+
+func (s *Service) RunStream(ctx context.Context, streamID string, now time.Time) (string, error) {
+	spec, ok := s.streamSpec(streamID)
+	if !ok {
+		return "", fmt.Errorf("unknown stream %q", streamID)
+	}
+	return s.runStream(ctx, spec, now)
+}
+
+func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time.Time) (string, error) {
+	src, err := s.sourceFor(spec)
+	if err != nil {
+		return "", err
+	}
+	state := s.store.StreamState(spec.ID)
+	state.StreamID = spec.ID
+	if state.Progress == nil {
+		state.Progress = map[string]string{}
+	}
+	candidates, nextState, err := src.Candidates(ctx, state)
+	if err != nil {
+		return "", err
+	}
+	choice, decision, err := s.selector.Pick(now, spec.ID, candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+	if err != nil {
+		return "", err
+	}
+	roomID, err := s.ensureRoom(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	post := choice.AsPost(spec.ID, roomID)
+	if err := s.poster.Post(ctx, post); err != nil {
+		return "", err
+	}
+	rec := model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, Title: choice.Title, Status: "shown", Reason: decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}
+	if err := s.store.RecordSelection(rec); err != nil {
+		return "", err
+	}
+	state.LastRunAt = now.UTC()
+	state.LastItemID = choice.ItemID
+	state.RoomID = roomID
+	state.SpaceID = spec.Room.SpaceID
+	state.Progress = nextState.Progress
+	if err := s.store.UpdateStreamState(state); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("posted %s to %s (%s)", spec.ID, roomID, choice.ItemID), nil
+}
+
+func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string, error) {
+	if spec.Room.RoomID != "" {
+		return spec.Room.RoomID, nil
+	}
+	if room, ok := s.store.Room(spec.ID); ok && room.RoomID != "" {
+		return room.RoomID, nil
+	}
+	roomID, err := s.poster.EnsureRoom(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	spaceID := spec.Room.SpaceID
+	if spec.Kind == model.StreamKindPublic {
+		if spaceID == "" {
+			spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName)
+			if err != nil {
+				return "", err
+			}
+		}
+		if err := s.poster.AddRoomToSpace(ctx, spaceID, roomID); err != nil {
+			return "", err
+		}
+	}
+	room := model.RoomState{StreamID: spec.ID, RoomID: roomID, SpaceID: spaceID, Name: spec.Room.Name, Kind: spec.Room.Kind, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	if err := s.store.SetRoom(room); err != nil {
+		return "", err
+	}
+	return roomID, nil
+}
+
+func (s *Service) RegisterStream(ctx context.Context, spec model.StreamSpec) error {
+	if spec.Enabled == nil {
+		spec.Enabled = model.BoolPtr(true)
+	}
+	if spec.Schedule.Timezone == "" {
+		spec.Schedule.Timezone = s.config.Timezone
+	}
+	if spec.Schedule.DailyAt == "" {
+		spec.Schedule.DailyAt = s.config.DefaultDailyTime
+	}
+	if spec.Selection.MaxCandidates == 0 {
+		spec.Selection.MaxCandidates = 128
+	}
+	if spec.Selection.RepeatDelayDays == 0 {
+		spec.Selection.RepeatDelayDays = 3650
+	}
+	if spec.Source.WeightBias == 0 {
+		spec.Source.WeightBias = 0
+	}
+	if spec.CreatedAt.IsZero() {
+		spec.CreatedAt = time.Now().UTC()
+	}
+	spec.UpdatedAt = time.Now().UTC()
+	s.upsertConfigStream(spec)
+	if err := s.saveConfig(); err != nil {
+		return err
+	}
+	delete(s.feeds, spec.ID)
+	if err := s.store.RegisterSpec(spec); err != nil {
+		return err
+	}
+	if spec.Source.Kind != "" {
+		source, err := s.sourceFor(spec)
+		if err != nil {
+			return err
+		}
+		s.feeds[spec.ID] = source
+	}
+	return nil
+}
+
+func (s *Service) UpdateStreamSource(ctx context.Context, streamID string, source model.SourceSpec) error {
+	spec, ok := s.streamSpec(streamID)
+	if !ok {
+		return fmt.Errorf("unknown stream %q", streamID)
+	}
+	spec.Source = source
+	spec.UpdatedAt = time.Now().UTC()
+	s.upsertConfigStream(spec)
+	if err := s.saveConfig(); err != nil {
+		return err
+	}
+	delete(s.feeds, streamID)
+	return s.store.RegisterSpec(spec)
+}
+
+func (s *Service) sourceFor(spec model.StreamSpec) (feeds.Source, error) {
+	if source, ok := s.feeds[spec.ID]; ok {
+		return source, nil
+	}
+	var source feeds.Source
+	switch feeds.NormalizeKind(spec.Source.Kind) {
+	case "static":
+		source = &feeds.StaticSource{Spec: spec.Source}
+	case "csv", "quote_csv", "quote", "vocab_csv", "vocab":
+		source = &feeds.CorpusSource{Spec: spec.Source}
+	case "html":
+		source = &feeds.HTMLSource{Spec: spec.Source}
+	case "book":
+		source = &feeds.BookSource{Spec: spec.Source}
+	case "anki_csv", "anki", "anki_file":
+		source = &feeds.AnkiSource{Spec: spec.Source}
+	case "json":
+		source = &feeds.JSONSource{Spec: spec.Source}
+	default:
+		return nil, feeds.UnknownKindError(spec.Source.Kind)
+	}
+	s.feeds[spec.ID] = source
+	return source, nil
+}
+
+func (s *Service) Streams() []model.StreamSpec {
+	return s.storeSpecs()
+}
+
+func (s *Service) ConfiguredStreams() []model.StreamSpec {
+	items := make([]model.StreamSpec, 0, len(s.config.Streams))
+	for _, spec := range s.config.Streams {
+		items = append(items, spec)
+	}
+	return items
+}
+
+func (s *Service) ConfiguredStream(streamID string) (model.StreamSpec, bool) {
+	for _, spec := range s.config.Streams {
+		if spec.ID == streamID {
+			return spec, true
+		}
+	}
+	return model.StreamSpec{}, false
+}
+
+func (s *Service) storeSpecs() []model.StreamSpec {
+	items := s.store.Specs()
+	streams := make([]model.StreamSpec, 0, len(items))
+	for _, spec := range items {
+		streams = append(streams, spec)
+	}
+	return streams
+}
+
+func (s *Service) streamSpec(streamID string) (model.StreamSpec, bool) {
+	for _, spec := range s.Streams() {
+		if spec.ID == streamID {
+			return spec, true
+		}
+	}
+	return model.StreamSpec{}, false
+}
+
+func repeatDelay(spec model.StreamSpec) time.Duration {
+	days := spec.Selection.RepeatDelayDays
+	if days <= 0 {
+		days = spec.Source.RepeatDelayDays
+	}
+	if days <= 0 {
+		days = 3650
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+func (s *Service) Status() model.Status {
+	status := s.store.Status()
+	for i := range status.Streams {
+		if spec, ok := s.streamSpec(status.Streams[i].ID); ok {
+			state := s.store.StreamState(spec.ID)
+			due, nextRun, err := scheduler.Due(spec, state, time.Now().UTC(), s.location)
+			if err == nil {
+				status.Streams[i].Due = due
+				status.Streams[i].NextRunAt = nextRun
+			}
+		}
+	}
+	return status
+}
+
+func (s *Service) RecentSelections(streamID string, limit int) []model.SelectionRecord {
+	return s.store.RecentSelections(streamID, limit)
+}
+
+func (s *Service) RecordFeedback(ctx context.Context, rec model.FeedbackRecord) error {
+	return s.store.RecordFeedback(rec)
+}
+
+func (s *Service) RecentFeedback(streamID string, limit int) []model.FeedbackRecord {
+	return s.store.RecentFeedback(streamID, limit)
+}
+
+func (s *Service) EnsureRoom(ctx context.Context, spec model.StreamSpec) (string, error) {
+	return s.ensureRoom(ctx, spec)
+}
+
+func (s *Service) SetRoom(ctx context.Context, streamID, roomID, spaceID string) error {
+	room := model.RoomState{StreamID: streamID, RoomID: roomID, SpaceID: spaceID, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	return s.store.SetRoom(room)
+}
+
+func (s *Service) InviteUser(ctx context.Context, streamID, userID string) error {
+	if userID == "" {
+		return fmt.Errorf("user id is required")
+	}
+	spec, ok := s.streamSpec(streamID)
+	if !ok {
+		return fmt.Errorf("unknown stream %q", streamID)
+	}
+	room, ok := s.store.Room(streamID)
+	if !ok || room.RoomID == "" {
+		room.RoomID = spec.Room.RoomID
+	}
+	if room.RoomID == "" {
+		return fmt.Errorf("stream %q has no room", streamID)
+	}
+	return s.poster.InviteUser(ctx, room.RoomID, userID)
+}
+
+func (s *Service) DeployStream(ctx context.Context, streamID string) error {
+	spec, ok := s.ConfiguredStream(streamID)
+	if !ok {
+		return fmt.Errorf("unknown stream %q", streamID)
+	}
+	if spec.Enabled == nil || !*spec.Enabled {
+		spec.Enabled = model.BoolPtr(true)
+		s.upsertConfigStream(spec)
+		if err := s.saveConfig(); err != nil {
+			return err
+		}
+	}
+	if err := s.RegisterStream(ctx, spec); err != nil {
+		return err
+	}
+	if _, err := s.ensureRoom(ctx, spec); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) RemoveStream(ctx context.Context, streamID string) error {
+	spec, ok := s.ConfiguredStream(streamID)
+	if !ok {
+		if active, exists := s.streamSpec(streamID); exists {
+			spec = active
+			ok = true
+		}
+	}
+	if !ok {
+		return fmt.Errorf("unknown stream %q", streamID)
+	}
+	if err := s.cleanupStream(ctx, spec); err != nil {
+		return err
+	}
+	s.removeConfigStream(streamID)
+	if err := s.saveConfig(); err != nil {
+		return err
+	}
+	delete(s.feeds, streamID)
+	return s.store.RemoveStream(streamID)
+}
+
+func (s *Service) Uninstall(ctx context.Context) error {
+	rooms := s.store.Status().Rooms
+	spaces := map[string]struct{}{}
+	for _, room := range rooms {
+		if room.SpaceID != "" {
+			spaces[room.SpaceID] = struct{}{}
+		}
+	}
+	for _, spec := range s.Streams() {
+		if err := s.cleanupStream(ctx, spec); err != nil {
+			return err
+		}
+	}
+	for spaceID := range spaces {
+		if err := s.poster.LeaveRoom(ctx, spaceID); err != nil {
+			s.logger.Printf("cleanup leave space %s: %v", spaceID, err)
+		}
+	}
+	if err := s.store.Reset(); err != nil {
+		return err
+	}
+	s.config.Streams = nil
+	if err := s.saveConfig(); err != nil {
+		return err
+	}
+	for k := range s.feeds {
+		delete(s.feeds, k)
+	}
+	return nil
+}
+
+func (s *Service) cleanupStream(ctx context.Context, spec model.StreamSpec) error {
+	room, _ := s.store.Room(spec.ID)
+	roomID := room.RoomID
+	if roomID == "" {
+		roomID = spec.Room.RoomID
+	}
+	spaceID := room.SpaceID
+	if spaceID == "" {
+		spaceID = spec.Room.SpaceID
+	}
+	if roomID != "" && spaceID != "" {
+		if err := s.poster.RemoveRoomFromSpace(ctx, spaceID, roomID); err != nil {
+			s.logger.Printf("cleanup remove child %s from %s: %v", roomID, spaceID, err)
+		}
+	}
+	if roomID != "" {
+		if err := s.poster.LeaveRoom(ctx, roomID); err != nil {
+			s.logger.Printf("cleanup leave room %s: %v", roomID, err)
+		}
+	}
+	if spaceID != "" && s.spaceStillUsed(spaceID, roomID) == false {
+		if err := s.poster.LeaveRoom(ctx, spaceID); err != nil {
+			s.logger.Printf("cleanup leave space %s: %v", spaceID, err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) spaceStillUsed(spaceID, ignoreRoomID string) bool {
+	for _, room := range s.store.Status().Rooms {
+		if room.SpaceID == spaceID && room.RoomID != ignoreRoomID {
+			return true
+		}
+	}
+	for _, spec := range s.Streams() {
+		if spec.Room.SpaceID == spaceID && spec.Room.RoomID != ignoreRoomID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) upsertConfigStream(spec model.StreamSpec) {
+	updated := false
+	for i := range s.config.Streams {
+		if s.config.Streams[i].ID == spec.ID {
+			s.config.Streams[i] = spec
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		s.config.Streams = append(s.config.Streams, spec)
+	}
+}
+
+func (s *Service) removeConfigStream(streamID string) {
+	filtered := s.config.Streams[:0]
+	for _, spec := range s.config.Streams {
+		if spec.ID != streamID {
+			filtered = append(filtered, spec)
+		}
+	}
+	s.config.Streams = filtered
+}
+
+func (s *Service) saveConfig() error {
+	return s.config.Save(s.configPath)
+}
+
+func (s *Service) FormatCommand(ctx context.Context, input string) (string, error) {
+	return s.manager.Handle(ctx, input, time.Now().UTC())
+}

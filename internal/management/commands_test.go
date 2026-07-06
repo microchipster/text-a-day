@@ -1,0 +1,76 @@
+package management
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"textaday/internal/model"
+)
+
+type fakeControlPlane struct {
+	streams []model.StreamSpec
+	status  model.Status
+}
+
+func (f fakeControlPlane) Status() model.Status { return f.status }
+func (f fakeControlPlane) RunStream(context.Context, string, time.Time) (string, error) {
+	return "ran", nil
+}
+func (f fakeControlPlane) RecentSelections(string, int) []model.SelectionRecord { return nil }
+func (f fakeControlPlane) RecentFeedback(string, int) []model.FeedbackRecord    { return nil }
+func (f fakeControlPlane) Streams() []model.StreamSpec                          { return f.streams }
+func (f fakeControlPlane) ConfiguredStream(id string) (model.StreamSpec, bool) {
+	for _, stream := range f.streams {
+		if stream.ID == id {
+			return stream, true
+		}
+	}
+	return model.StreamSpec{}, false
+}
+func (f fakeControlPlane) RegisterStream(context.Context, model.StreamSpec) error { return nil }
+func (f fakeControlPlane) UpdateStreamSource(context.Context, string, model.SourceSpec) error {
+	return nil
+}
+func (f fakeControlPlane) DeployStream(context.Context, string) error { return nil }
+func (f fakeControlPlane) RemoveStream(context.Context, string) error { return nil }
+func (f fakeControlPlane) Uninstall(context.Context) error            { return nil }
+func (f fakeControlPlane) EnsureRoom(context.Context, model.StreamSpec) (string, error) {
+	return "!room", nil
+}
+func (f fakeControlPlane) SetRoom(context.Context, string, string, string) error      { return nil }
+func (f fakeControlPlane) InviteUser(context.Context, string, string) error           { return nil }
+func (f fakeControlPlane) RecordFeedback(context.Context, model.FeedbackRecord) error { return nil }
+
+func TestHandleHelp(t *testing.T) {
+	h := New(fakeControlPlane{})
+	output, err := h.Handle(context.Background(), "help", time.Now())
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if output == "" {
+		t.Fatal("expected help output")
+	}
+}
+
+func TestHandleInvite(t *testing.T) {
+	h := New(fakeControlPlane{streams: []model.StreamSpec{{ID: "book"}}})
+	output, err := h.Handle(context.Background(), "invite book @person:example.com", time.Now())
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if output == "" {
+		t.Fatal("expected invite output")
+	}
+}
+
+func TestHandleUndeploy(t *testing.T) {
+	h := New(fakeControlPlane{streams: []model.StreamSpec{{ID: "book"}}})
+	output, err := h.Handle(context.Background(), "undeploy book", time.Now())
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if output == "" {
+		t.Fatal("expected undeploy output")
+	}
+}
