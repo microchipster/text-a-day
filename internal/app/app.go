@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"textaday/internal/config"
@@ -17,7 +18,14 @@ import (
 	"textaday/internal/scheduler"
 	"textaday/internal/selection"
 	"textaday/internal/store"
+	"textaday/internal/textadayfeed"
 )
+
+type PreviewResult struct {
+	Spec      model.StreamSpec
+	Candidate model.Candidate
+	Decision  selection.Decision
+}
 
 type Service struct {
 	logger     *log.Logger
@@ -26,6 +34,7 @@ type Service struct {
 	poster     poster.Poster
 	selector   *selection.Engine
 	feeds      map[string]feeds.Source
+	textADay   *textadayfeed.Engine
 	manager    *management.Handler
 	location   *time.Location
 	configPath string
@@ -56,12 +65,20 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 	if err != nil {
 		return nil, err
 	}
+	textADay, err := textadayfeed.New(filepath.Join(cfg.DataDir, "text-a-day"), textADayURL(cfg), textadayfeed.Options{
+		OpenRouterAPIKey: cfg.TextADayOpenRouterAPIKey,
+		OpenRouterModel:  cfg.TextADayOpenRouterModel,
+	}, nil, logger)
+	if err != nil {
+		return nil, err
+	}
 	svc := &Service{
 		logger:     logger,
 		config:     cfg,
 		store:      st,
 		selector:   selector,
 		feeds:      map[string]feeds.Source{},
+		textADay:   textADay,
 		location:   loc,
 		configPath: configPath,
 	}
@@ -140,10 +157,44 @@ func (s *Service) RunStream(ctx context.Context, streamID string, now time.Time)
 	if !ok {
 		return "", fmt.Errorf("unknown stream %q", streamID)
 	}
+	if s.isTextADay(spec) {
+		return s.runTextADay(ctx, spec, now)
+	}
 	return s.runStream(ctx, spec, now)
 }
 
+func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.Time) (PreviewResult, error) {
+	spec, ok := s.streamSpec(streamID)
+	if !ok {
+		return PreviewResult{}, fmt.Errorf("unknown stream %q", streamID)
+	}
+	if s.isTextADay(spec) {
+		return s.previewTextADay(ctx, spec, now)
+	}
+	src, err := s.sourceFor(spec)
+	if err != nil {
+		return PreviewResult{}, err
+	}
+	state := s.store.StreamState(spec.ID)
+	state.StreamID = spec.ID
+	if state.Progress == nil {
+		state.Progress = map[string]string{}
+	}
+	candidates, _, err := src.Candidates(ctx, state)
+	if err != nil {
+		return PreviewResult{}, err
+	}
+	choice, decision, err := s.selector.Pick(now, spec.ID, candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+	if err != nil {
+		return PreviewResult{}, err
+	}
+	return PreviewResult{Spec: spec, Candidate: choice, Decision: decision}, nil
+}
+
 func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time.Time) (string, error) {
+	if s.isTextADay(spec) {
+		return s.runTextADay(ctx, spec, now)
+	}
 	src, err := s.sourceFor(spec)
 	if err != nil {
 		return "", err
@@ -242,6 +293,9 @@ func (s *Service) RegisterStream(ctx context.Context, spec model.StreamSpec) err
 		return err
 	}
 	delete(s.feeds, spec.ID)
+	if s.isTextADay(spec) {
+		return s.store.RegisterSpec(spec)
+	}
 	if err := s.store.RegisterSpec(spec); err != nil {
 		return err
 	}
@@ -267,10 +321,16 @@ func (s *Service) UpdateStreamSource(ctx context.Context, streamID string, sourc
 		return err
 	}
 	delete(s.feeds, streamID)
+	if s.isTextADay(spec) {
+		return s.store.RegisterSpec(spec)
+	}
 	return s.store.RegisterSpec(spec)
 }
 
 func (s *Service) sourceFor(spec model.StreamSpec) (feeds.Source, error) {
+	if s.isTextADay(spec) {
+		return nil, fmt.Errorf("text-a-day uses a dedicated engine")
+	}
 	if source, ok := s.feeds[spec.ID]; ok {
 		return source, nil
 	}
@@ -278,7 +338,12 @@ func (s *Service) sourceFor(spec model.StreamSpec) (feeds.Source, error) {
 	switch feeds.NormalizeKind(spec.Source.Kind) {
 	case "static":
 		source = &feeds.StaticSource{Spec: spec.Source}
-	case "csv", "quote_csv", "quote", "vocab_csv", "vocab":
+	case "csv", "quote_csv", "quote", "quote_text", "quote_plaintext", "vocab_csv", "vocab":
+		if normalizeKind(spec.Source.Kind) == "quote_text" || normalizeKind(spec.Source.Kind) == "quote_plaintext" {
+			spec.Source.Path = s.resolveDataPath(spec.Source.Path, "quote_of_the_day.txt")
+			source = &feeds.QuoteSource{Spec: spec.Source}
+			break
+		}
 		source = &feeds.CorpusSource{Spec: spec.Source}
 	case "html":
 		source = &feeds.HTMLSource{Spec: spec.Source}
@@ -541,6 +606,93 @@ func (s *Service) removeConfigStream(streamID string) {
 
 func (s *Service) saveConfig() error {
 	return s.config.Save(s.configPath)
+}
+
+func (s *Service) resolveDataPath(path, fallback string) string {
+	if path != "" && filepath.IsAbs(path) {
+		return path
+	}
+	if path == "" {
+		path = fallback
+	}
+	if filepath.IsAbs(s.config.DataDir) {
+		return filepath.Join(s.config.DataDir, path)
+	}
+	return filepath.Join(s.config.DataDir, path)
+}
+
+func (s *Service) isTextADay(spec model.StreamSpec) bool {
+	kind := normalizeKind(spec.Source.Kind)
+	return spec.ID == "text-a-day" || kind == "text_a_day"
+}
+
+func textADayURL(cfg config.Config) string {
+	for _, spec := range cfg.Streams {
+		if spec.ID == "text-a-day" && spec.Source.URL != "" {
+			return spec.Source.URL
+		}
+	}
+	return textadayfeed.DefaultBaseURL
+}
+
+func normalizeKind(kind string) string {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	kind = strings.ReplaceAll(kind, "-", "_")
+	return kind
+}
+
+func (s *Service) previewTextADay(ctx context.Context, spec model.StreamSpec, now time.Time) (PreviewResult, error) {
+	result, err := s.textADay.Inspect(ctx, now)
+	if err != nil {
+		return PreviewResult{}, err
+	}
+	result.Candidate.StreamID = spec.ID
+	return PreviewResult{
+		Spec:      spec,
+		Candidate: result.Candidate,
+		Decision:  selection.Decision{Pool: "text-a-day", Reason: "text-a-day preview", Skipped: 0},
+	}, nil
+}
+
+func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now time.Time) (string, error) {
+	result, err := s.textADay.Inspect(ctx, now)
+	if err != nil {
+		return "", err
+	}
+	roomID, err := s.ensureRoom(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	if err := s.poster.PostMessages(ctx, roomID, result.Messages); err != nil {
+		return "", err
+	}
+	state := s.store.StreamState(spec.ID)
+	state.StreamID = spec.ID
+	state.RoomID = roomID
+	state.SpaceID = spec.Room.SpaceID
+	state.LastRunAt = now.UTC()
+	state.LastItemID = result.Candidate.ItemID
+	state.Progress = map[string]string{"day_key": result.Document.DayKey}
+	if err := s.store.UpdateStreamState(state); err != nil {
+		return "", err
+	}
+	rec := model.SelectionRecord{
+		StreamID:   spec.ID,
+		RoomID:     roomID,
+		SourceID:   result.Candidate.SourceID,
+		ItemID:     result.Candidate.ItemID,
+		Title:      result.Candidate.Title,
+		Status:     "shown",
+		Reason:     "text-a-day",
+		SelectedAt: now.UTC(),
+		ShownAt:    now.UTC(),
+		Weight:     result.Candidate.Weight,
+		Metadata:   result.Candidate.Metadata,
+	}
+	if err := s.store.RecordSelection(rec); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("posted %s to %s (%s)", spec.ID, roomID, result.Candidate.ItemID), nil
 }
 
 func (s *Service) FormatCommand(ctx context.Context, input string) (string, error) {

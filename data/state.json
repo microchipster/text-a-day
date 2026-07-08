@@ -1,0 +1,649 @@
+{
+  "rooms": {},
+  "streams": {
+    "anki-drill": {
+      "stream_id": "anki-drill",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "apod": {
+      "stream_id": "apod",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "book-bites": {
+      "stream_id": "book-bites",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "foreign-language-word": {
+      "stream_id": "foreign-language-word",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "market-brief": {
+      "stream_id": "market-brief",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "math-concept": {
+      "stream_id": "math-concept",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "news-brief": {
+      "stream_id": "news-brief",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "quote-of-the-day": {
+      "stream_id": "quote-of-the-day",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "science-concept": {
+      "stream_id": "science-concept",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "text-a-day": {
+      "stream_id": "text-a-day",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "today-in-history": {
+      "stream_id": "today-in-history",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "weather-brief": {
+      "stream_id": "weather-brief",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "word-of-the-day": {
+      "stream_id": "word-of-the-day",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    }
+  },
+  "specs": {
+    "anki-drill": {
+      "id": "anki-drill",
+      "name": "Anki Drill",
+      "kind": "private",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "Anki Drill",
+        "topic": "Study cards with feedback",
+        "description": "",
+        "kind": "private"
+      },
+      "schedule": {
+        "daily_at": "12:15",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "anki_csv",
+        "path": "fixtures/anki.csv",
+        "url": "",
+        "format": "",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": {
+          "choices": "red|blue|green|yellow",
+          "presentation_mode": "multiple_choice"
+        },
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 1
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.858060723Z",
+      "updated_at": "2026-07-07T22:14:22.764223096Z"
+    },
+    "apod": {
+      "id": "apod",
+      "name": "NASA APOD",
+      "kind": "public",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "NASA APOD",
+        "topic": "Astronomy picture and caption",
+        "description": "",
+        "kind": "public"
+      },
+      "schedule": {
+        "daily_at": "10:15",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "json",
+        "path": "fixtures/apod.json",
+        "url": "",
+        "format": "",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 1
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.855045286Z",
+      "updated_at": "2026-07-07T22:14:22.757883274Z"
+    },
+    "book-bites": {
+      "id": "book-bites",
+      "name": "Book Bites",
+      "kind": "private",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "Book Bites",
+        "topic": "Slow steady reading progress",
+        "description": "",
+        "kind": "private"
+      },
+      "schedule": {
+        "daily_at": "12:00",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "book",
+        "path": "fixtures/book.txt",
+        "url": "",
+        "format": "",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 1
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.857613204Z",
+      "updated_at": "2026-07-07T22:14:22.763600908Z"
+    },
+    "foreign-language-word": {
+      "id": "foreign-language-word",
+      "name": "Foreign Language Word",
+      "kind": "public",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "Foreign Language Word",
+        "topic": "Daily vocabulary practice",
+        "description": "",
+        "kind": "public"
+      },
+      "schedule": {
+        "daily_at": "10:30",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "json",
+        "path": "fixtures/language.json",
+        "url": "",
+        "format": "",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 1
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.855492322Z",
+      "updated_at": "2026-07-07T22:14:22.759661446Z"
+    },
+    "market-brief": {
+      "id": "market-brief",
+      "name": "Market Brief",
+      "kind": "public",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "Market Brief",
+        "topic": "Useful daily market brief",
+        "description": "",
+        "kind": "public"
+      },
+      "schedule": {
+        "daily_at": "11:30",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "json",
+        "path": "fixtures/market.json",
+        "url": "",
+        "format": "",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 1
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.857210995Z",
+      "updated_at": "2026-07-07T22:14:22.762015599Z"
+    },
+    "math-concept": {
+      "id": "math-concept",
+      "name": "Math Concept",
+      "kind": "public",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "Math Concept",
+        "topic": "Daily math bite",
+        "description": "",
+        "kind": "public"
+      },
+      "schedule": {
+        "daily_at": "10:45",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "json",
+        "path": "fixtures/math.json",
+        "url": "",
+        "format": "",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 1
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.85598103Z",
+      "updated_at": "2026-07-07T22:14:22.760214002Z"
+    },
+    "news-brief": {
+      "id": "news-brief",
+      "name": "News Brief",
+      "kind": "public",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "News Brief",
+        "topic": "Fresh clustered news summary",
+        "description": "",
+        "kind": "public"
+      },
+      "schedule": {
+        "daily_at": "10:00",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "json",
+        "path": "fixtures/news.json",
+        "url": "",
+        "format": "",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 1
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.854572415Z",
+      "updated_at": "2026-07-07T22:14:22.75738071Z"
+    },
+    "quote-of-the-day": {
+      "id": "quote-of-the-day",
+      "name": "Quote of the Day",
+      "kind": "public",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "Quote of the Day",
+        "topic": "Daily quote with quality filtering",
+        "description": "",
+        "kind": "public"
+      },
+      "schedule": {
+        "daily_at": "09:15",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "quote_text",
+        "path": "quote_of_the_day.txt",
+        "url": "",
+        "format": "",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 0
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.851425579Z",
+      "updated_at": "2026-07-07T22:14:22.753417246Z"
+    },
+    "science-concept": {
+      "id": "science-concept",
+      "name": "Science Concept",
+      "kind": "public",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "Science Concept",
+        "topic": "Daily science bite",
+        "description": "",
+        "kind": "public"
+      },
+      "schedule": {
+        "daily_at": "11:00",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "json",
+        "path": "fixtures/science.json",
+        "url": "",
+        "format": "",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 1
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.856417288Z",
+      "updated_at": "2026-07-07T22:14:22.761105771Z"
+    },
+    "text-a-day": {
+      "id": "text-a-day",
+      "name": "Text A Day",
+      "kind": "public",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "Text A Day",
+        "topic": "Daily literary text and summary",
+        "description": "",
+        "kind": "public"
+      },
+      "schedule": {
+        "daily_at": "09:00",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "text_a_day",
+        "path": "",
+        "url": "https://www.itssauquet.com/pilot",
+        "format": "text-a-day",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 0
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.850911689Z",
+      "updated_at": "2026-07-07T22:14:22.752563623Z"
+    },
+    "today-in-history": {
+      "id": "today-in-history",
+      "name": "Today in History",
+      "kind": "public",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "Today in History",
+        "topic": "Daily historical bite",
+        "description": "",
+        "kind": "public"
+      },
+      "schedule": {
+        "daily_at": "09:45",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "json",
+        "path": "fixtures/history.json",
+        "url": "",
+        "format": "",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 1
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.853740055Z",
+      "updated_at": "2026-07-07T22:14:22.756465548Z"
+    },
+    "weather-brief": {
+      "id": "weather-brief",
+      "name": "Weather Brief",
+      "kind": "public",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "Weather Brief",
+        "topic": "Useful daily weather brief",
+        "description": "",
+        "kind": "public"
+      },
+      "schedule": {
+        "daily_at": "11:15",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "json",
+        "path": "fixtures/weather.json",
+        "url": "",
+        "format": "",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 1
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.856802743Z",
+      "updated_at": "2026-07-07T22:14:22.761563979Z"
+    },
+    "word-of-the-day": {
+      "id": "word-of-the-day",
+      "name": "Word of the Day",
+      "kind": "public",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "Word of the Day",
+        "topic": "Daily vocab word, meaning, and sentence",
+        "description": "",
+        "kind": "public"
+      },
+      "schedule": {
+        "daily_at": "09:30",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "vocab_csv",
+        "path": "fixtures/vocab.csv",
+        "url": "",
+        "format": "",
+        "known_words_path": "fixtures/known_words.txt",
+        "excluded_path": "fixtures/known_words.txt",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 1
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-06T22:47:35.853090472Z",
+      "updated_at": "2026-07-07T22:14:22.756016268Z"
+    }
+  },
+  "selections": [],
+  "feedback": []
+}

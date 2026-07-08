@@ -20,6 +20,7 @@ type RoomManager interface {
 type Poster interface {
 	RoomManager
 	Post(ctx context.Context, post model.Post) error
+	PostMessages(ctx context.Context, roomID string, messages []string) error
 }
 
 type MemoryPoster struct {
@@ -71,5 +72,14 @@ func (p *MemoryPoster) Post(_ context.Context, post model.Post) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.Posts = append(p.Posts, post)
+	return nil
+}
+
+func (p *MemoryPoster) PostMessages(_ context.Context, roomID string, messages []string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, message := range messages {
+		p.Posts = append(p.Posts, model.Post{RoomID: roomID, Body: message})
+	}
 	return nil
 }

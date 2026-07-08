@@ -1,0 +1,58 @@
+{
+  "rooms": {},
+  "streams": {
+    "text-a-day": {
+      "stream_id": "text-a-day",
+      "room_id": "",
+      "space_id": "",
+      "last_run_at": "0001-01-01T00:00:00Z",
+      "last_item_id": "",
+      "cursor": "",
+      "progress": {},
+      "updated_at": "0001-01-01T00:00:00Z"
+    }
+  },
+  "specs": {
+    "text-a-day": {
+      "id": "text-a-day",
+      "name": "Text A Day",
+      "kind": "public",
+      "enabled": true,
+      "room": {
+        "room_id": "",
+        "space_id": "",
+        "name": "Text A Day",
+        "topic": "",
+        "description": "",
+        "kind": ""
+      },
+      "schedule": {
+        "daily_at": "09:00",
+        "timezone": "UTC"
+      },
+      "source": {
+        "kind": "text_a_day",
+        "path": "",
+        "url": "http://127.0.0.1:46247",
+        "format": "",
+        "known_words_path": "",
+        "excluded_path": "",
+        "fields": null,
+        "metadata": null,
+        "limit": 0,
+        "repeat_delay_days": 0,
+        "fresh_first": false,
+        "weight_bias": 0
+      },
+      "selection": {
+        "fresh_first": true,
+        "repeat_delay_days": 3650,
+        "max_candidates": 128
+      },
+      "created_at": "2026-07-07T21:02:12.708502958Z",
+      "updated_at": "2026-07-07T21:02:12.708503015Z"
+    }
+  },
+  "selections": [],
+  "feedback": []
+}

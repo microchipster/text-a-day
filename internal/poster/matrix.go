@@ -118,22 +118,25 @@ func (p *MatrixPoster) InviteUser(ctx context.Context, roomID, userID string) er
 
 func (p *MatrixPoster) Post(ctx context.Context, post model.Post) error {
 	body := strings.TrimSpace(post.Body)
-	if len(post.Messages) > 0 {
-		parts := append([]string{post.Title}, post.Messages...)
-		candidate := strings.TrimSpace(strings.Join(parts, "\n\n"))
-		if candidate != "" {
-			body = candidate
+	if body == "" {
+		body = strings.TrimSpace(strings.Join(append([]string{post.Title}, post.Messages...), "\n\n"))
+	}
+	return p.PostMessages(ctx, post.RoomID, []string{body})
+}
+
+func (p *MatrixPoster) PostMessages(ctx context.Context, roomID string, messages []string) error {
+	for _, message := range messages {
+		body := strings.TrimSpace(message)
+		if body == "" {
+			continue
+		}
+		req := map[string]string{"msgtype": "m.text", "body": body}
+		_, err := p.doJSON(ctx, http.MethodPut, "/_matrix/client/v3/rooms/"+url.PathEscape(roomID)+"/send/m.room.message/"+p.txnID(), req, nil)
+		if err != nil {
+			return err
 		}
 	}
-	if body == "" {
-		body = post.Title
-	}
-	if body == "" {
-		return fmt.Errorf("empty post body")
-	}
-	req := map[string]string{"msgtype": "m.text", "body": body}
-	_, err := p.doJSON(ctx, http.MethodPut, "/_matrix/client/v3/rooms/"+url.PathEscape(post.RoomID)+"/send/m.room.message/"+p.txnID(), req, nil)
-	return err
+	return nil
 }
 
 type roomCreateRequest struct {

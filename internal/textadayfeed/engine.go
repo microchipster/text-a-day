@@ -1,0 +1,716 @@
+package textadayfeed
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"textaday/internal/model"
+)
+
+const DefaultBaseURL = "https://www.itssauquet.com/pilot"
+const DefaultOpenRouterModel = "openai/gpt-5-mini"
+const DefaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
+
+type Options struct {
+	OpenRouterAPIKey  string
+	OpenRouterModel   string
+	OpenRouterBaseURL string
+}
+
+type Engine struct {
+	cacheDir          string
+	db                *sql.DB
+	client            *http.Client
+	baseURL           string
+	logger            *log.Logger
+	openRouterAPIKey  string
+	openRouterModel   string
+	openRouterBaseURL string
+}
+
+type CacheRecord struct {
+	DayKey     string    `json:"day_key"`
+	SourceURL  string    `json:"source_url"`
+	CachePath  string    `json:"cache_path"`
+	FetchedAt  time.Time `json:"fetched_at"`
+	HasResume  bool      `json:"has_resume"`
+	Title      string    `json:"title"`
+	Summary    string    `json:"summary"`
+	UpdatedAt  time.Time `json:"updated_at"`
+	CachedHTML bool      `json:"cached_html"`
+}
+
+type Document struct {
+	DayKey    string            `json:"day_key"`
+	SourceURL string            `json:"source_url"`
+	Fields    map[string]string `json:"fields"`
+	Details   string            `json:"details"`
+	Resume    string            `json:"resume"`
+	Header    string            `json:"header"`
+	Content   string            `json:"content"`
+	Summary   string            `json:"summary"`
+	Messages  []string          `json:"messages"`
+	Cache     CacheRecord       `json:"cache"`
+}
+
+type Rendered struct {
+	Document  Document
+	Candidate model.Candidate
+	Messages  []string
+}
+
+type cachedRow struct {
+	DayKey    string
+	SourceURL string
+	CachePath string
+	FetchedAt time.Time
+	Title     string
+	Summary   string
+	HTML      string
+	DocJSON   string
+}
+
+func New(cacheDir, baseURL string, opts Options, client *http.Client, logger *log.Logger) (*Engine, error) {
+	if cacheDir == "" {
+		cacheDir = filepath.Join("data", "text-a-day")
+	}
+	if baseURL == "" {
+		baseURL = DefaultBaseURL
+	}
+	if opts.OpenRouterModel == "" {
+		opts.OpenRouterModel = DefaultOpenRouterModel
+	}
+	if opts.OpenRouterBaseURL == "" {
+		opts.OpenRouterBaseURL = DefaultOpenRouterBaseURL
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return nil, err
+	}
+	dbPath := filepath.Join(cacheDir, "cache.db")
+	db, err := sql.Open("sqlite", sqliteDSN(dbPath))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`create table if not exists cache (
+		day_key text primary key,
+		source_url text not null,
+		cache_path text not null,
+		fetched_at text not null,
+		title text not null,
+		summary text not null,
+		html text not null,
+		doc_json text not null
+	)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Engine{cacheDir: cacheDir, db: db, client: client, baseURL: baseURL, logger: logger, openRouterAPIKey: strings.TrimSpace(opts.OpenRouterAPIKey), openRouterModel: opts.OpenRouterModel, openRouterBaseURL: strings.TrimRight(opts.OpenRouterBaseURL, "/")}, nil
+}
+
+func (e *Engine) Close() error {
+	if e == nil || e.db == nil {
+		return nil
+	}
+	return e.db.Close()
+}
+
+func (e *Engine) Inspect(ctx context.Context, day time.Time) (Rendered, error) {
+	doc, err := e.Load(ctx, day)
+	if err != nil {
+		return Rendered{}, err
+	}
+	return e.Render(doc), nil
+}
+
+func (e *Engine) Load(ctx context.Context, day time.Time) (Document, error) {
+	key := dayKey(day)
+	cachePath := e.cachePath(day)
+	if row, err := e.lookup(ctx, key); err == nil && row.HTML != "" && fileHasResume(row.HTML) {
+		if doc, err := decodeDocument(row.DocJSON); err == nil {
+			if err := e.finalizeDocument(ctx, &doc); err != nil {
+				return Document{}, err
+			}
+			return doc, nil
+		}
+		if doc, err := ParseHTML(row.HTML, key, row.SourceURL); err == nil {
+			if err := e.finalizeDocument(ctx, &doc); err != nil {
+				return Document{}, err
+			}
+			return doc, nil
+		}
+	}
+	if raw, err := os.ReadFile(cachePath); err == nil && fileHasResume(string(raw)) {
+		doc, err := ParseHTML(string(raw), key, e.sourceURLFor(day))
+		if err != nil {
+			return Document{}, err
+		}
+		if err := e.finalizeDocument(ctx, &doc); err != nil {
+			return Document{}, err
+		}
+		if err := e.save(ctx, cachePath, doc, string(raw)); err != nil {
+			return Document{}, err
+		}
+		doc.Cache.CachePath = cachePath
+		doc.Cache.CachedHTML = true
+		return doc, nil
+	}
+	return e.Refresh(ctx, day)
+}
+
+func (e *Engine) Refresh(ctx context.Context, day time.Time) (Document, error) {
+	key := dayKey(day)
+	cachePath := e.cachePath(day)
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+		return Document{}, err
+	}
+	fetchURL := e.sourceURLFor(day)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
+	if err != nil {
+		return Document{}, err
+	}
+	resp, err := e.client.Do(request)
+	if err != nil {
+		return Document{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return Document{}, fmt.Errorf("fetch text-a-day: %s", resp.Status)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return Document{}, err
+	}
+	raw := string(body)
+	if !fileHasResume(raw) {
+		return Document{}, errors.New("fetched text-a-day page did not contain Resume")
+	}
+	if err := os.WriteFile(cachePath, body, 0o644); err != nil {
+		return Document{}, err
+	}
+	doc, err := ParseHTML(raw, key, fetchURL)
+	if err != nil {
+		return Document{}, err
+	}
+	if err := e.finalizeDocument(ctx, &doc); err != nil {
+		return Document{}, err
+	}
+	if err := e.save(ctx, cachePath, doc, raw); err != nil {
+		return Document{}, err
+	}
+	doc.Cache.CachePath = cachePath
+	doc.Cache.CachedHTML = true
+	return doc, nil
+}
+
+func (e *Engine) CachedDays(ctx context.Context) ([]CacheRecord, error) {
+	rows, err := e.db.QueryContext(ctx, `select day_key, source_url, cache_path, fetched_at, title, summary from cache order by day_key desc`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CacheRecord{}
+	for rows.Next() {
+		var rec CacheRecord
+		var fetched string
+		if err := rows.Scan(&rec.DayKey, &rec.SourceURL, &rec.CachePath, &fetched, &rec.Title, &rec.Summary); err != nil {
+			return nil, err
+		}
+		rec.FetchedAt, _ = time.Parse(time.RFC3339Nano, fetched)
+		rec.CachedHTML = true
+		items = append(items, rec)
+	}
+	return items, rows.Err()
+}
+
+func (e *Engine) Clear(ctx context.Context) error {
+	if _, err := e.db.ExecContext(ctx, `delete from cache`); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(e.cacheDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "cache.db" || strings.HasPrefix(name, "cache.db.") {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(e.cacheDir, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) Render(doc Document) Rendered {
+	messages := renderMessages(doc)
+	doc.Messages = append([]string(nil), messages...)
+	if doc.Summary == "" {
+		doc.Summary = summarize(doc)
+	}
+	doc.Cache.Title = doc.Fields["title"]
+	doc.Cache.Summary = doc.Summary
+	itemID := doc.DayKey
+	if itemID == "" {
+		itemID = doc.Fields["id"]
+	}
+	if itemID == "" {
+		itemID = doc.Fields["title"]
+	}
+	body := strings.Join(messages, "\n\n")
+	return Rendered{
+		Document: doc,
+		Candidate: model.Candidate{
+			SourceID: doc.SourceURL,
+			ItemID:   itemID,
+			Title:    doc.Fields["title"],
+			Body:     body,
+			Messages: messages,
+			Weight:   1,
+			Metadata: cloneStrings(doc.Fields),
+		},
+		Messages: messages,
+	}
+}
+
+func (e *Engine) cachePath(day time.Time) string {
+	return filepath.Join(e.cacheDir, yearMonth(day), fmt.Sprintf("%02d.html", day.Day()))
+}
+
+func (e *Engine) sourceURLFor(day time.Time) string {
+	values := url.Values{}
+	values.Set("random", "0981844723")
+	values.Set("newPilotSession", "true")
+	values.Set("service", "fetchText")
+	values.Set("applicationId", "2")
+	values.Set("day", day.Format("0102"))
+	base, err := url.Parse(e.baseURL)
+	if err != nil {
+		return e.baseURL + "?" + values.Encode()
+	}
+	base.RawQuery = values.Encode()
+	return base.String()
+}
+
+func (e *Engine) save(ctx context.Context, cachePath string, doc Document, raw string) error {
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+		return err
+	}
+	doc.Cache.CachePath = cachePath
+	doc.Cache.CachedHTML = true
+	doc.Cache.FetchedAt = time.Now().UTC()
+	docJSON, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	_, err = e.db.ExecContext(ctx, `insert into cache(day_key, source_url, cache_path, fetched_at, title, summary, html, doc_json)
+		values(?, ?, ?, ?, ?, ?, ?, ?)
+		on conflict(day_key) do update set
+			source_url=excluded.source_url,
+			cache_path=excluded.cache_path,
+			fetched_at=excluded.fetched_at,
+			title=excluded.title,
+			summary=excluded.summary,
+			html=excluded.html,
+			doc_json=excluded.doc_json`, doc.DayKey, doc.SourceURL, cachePath, time.Now().UTC().Format(time.RFC3339Nano), doc.Fields["title"], doc.Summary, raw, string(docJSON))
+	return err
+}
+
+func (e *Engine) lookup(ctx context.Context, dayKey string) (cachedRow, error) {
+	var row cachedRow
+	var fetched string
+	err := e.db.QueryRowContext(ctx, `select day_key, source_url, cache_path, fetched_at, title, summary, html, doc_json from cache where day_key = ?`, dayKey).
+		Scan(&row.DayKey, &row.SourceURL, &row.CachePath, &fetched, &row.Title, &row.Summary, &row.HTML, &row.DocJSON)
+	if err != nil {
+		return cachedRow{}, err
+	}
+	row.FetchedAt, _ = time.Parse(time.RFC3339Nano, fetched)
+	return row, nil
+}
+
+func ParseHTML(raw, dayKey, sourceURL string) (Document, error) {
+	inner := outputBlock(raw)
+	if inner == "" {
+		return Document{}, errors.New("text-a-day page did not contain an output block")
+	}
+	doc := Document{DayKey: dayKey, SourceURL: sourceURL, Fields: map[string]string{}}
+	for _, field := range orderedFields() {
+		if value := extractTag(inner, field); value != "" {
+			doc.Fields[field] = value
+		}
+	}
+	if doc.Fields["id"] == "" {
+		doc.Fields["id"] = dayKey
+	}
+	doc.Details = buildDetails(doc.Fields)
+	doc.Resume = wrapText(doc.Fields["resume"], 30)
+	doc.Header = wrapText(doc.Fields["header"], 30)
+	doc.Content = wrapText(doc.Fields["content"], 30)
+	doc.Cache = CacheRecord{
+		DayKey:    dayKey,
+		SourceURL: sourceURL,
+		CachePath: "",
+		FetchedAt: time.Now().UTC(),
+		HasResume: doc.Fields["resume"] != "",
+		Title:     doc.Fields["title"],
+		Summary:   "",
+	}
+	return doc, nil
+}
+
+func (e *Engine) finalizeDocument(ctx context.Context, doc *Document) error {
+	if doc == nil || strings.TrimSpace(doc.Summary) != "" {
+		return nil
+	}
+	summary, err := e.generateSummary(ctx, *doc)
+	if err != nil {
+		if e.logger != nil {
+			e.logger.Printf("text-a-day summary fallback: %v", err)
+		}
+		doc.Summary = summarize(*doc)
+	} else {
+		doc.Summary = summary
+	}
+	doc.Cache.Summary = doc.Summary
+	return nil
+}
+
+func (e *Engine) generateSummary(ctx context.Context, doc Document) (string, error) {
+	if strings.TrimSpace(e.openRouterAPIKey) == "" {
+		return summarize(doc), nil
+	}
+	return e.summarizeViaOpenRouter(ctx, doc)
+}
+
+type openRouterChatCompletionRequest struct {
+	Model       string                  `json:"model"`
+	Messages    []openRouterChatMessage `json:"messages"`
+	Temperature float64                 `json:"temperature,omitempty"`
+	TopP        float64                 `json:"top_p,omitempty"`
+	MaxTokens   int                     `json:"max_tokens,omitempty"`
+}
+
+type openRouterChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type openRouterChatCompletionResponse struct {
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+}
+
+func (e *Engine) summarizeViaOpenRouter(ctx context.Context, doc Document) (string, error) {
+	requestBody := openRouterChatCompletionRequest{
+		Model:       e.openRouterModel,
+		Temperature: 0.2,
+		TopP:        1,
+		MaxTokens:   180,
+		Messages: []openRouterChatMessage{
+			{Role: "system", Content: "You write brief, clear summaries for daily reading snippets. Keep the tone close to the source and avoid bullet lists."},
+			{Role: "user", Content: openRouterPrompt(doc)},
+		},
+	}
+	var response openRouterChatCompletionResponse
+	if _, err := e.openRouterRequest(ctx, requestBody, &response); err != nil {
+		return "", err
+	}
+	if len(response.Choices) == 0 {
+		return "", errors.New("openrouter response did not include choices")
+	}
+	summary := strings.TrimSpace(response.Choices[0].Message.Content)
+	summary = strings.Trim(summary, "\"`")
+	if summary == "" {
+		return "", errors.New("openrouter response was empty")
+	}
+	return summary, nil
+}
+
+func openRouterPrompt(doc Document) string {
+	fields := cloneStrings(doc.Fields)
+	if fields == nil {
+		fields = map[string]string{}
+	}
+	payload := map[string]any{
+		"day_key":  doc.DayKey,
+		"fields":   fields,
+		"details":  doc.Details,
+		"resume":   doc.Resume,
+		"header":   doc.Header,
+		"content":  doc.Content,
+		"messages": doc.Messages,
+	}
+	data, _ := json.MarshalIndent(payload, "", "  ")
+	return "Write an AI summary for this text-a-day entry. Keep it concise, readable, and faithful to the source. Return plain text only.\n\n" + string(data)
+}
+
+func (e *Engine) openRouterRequest(ctx context.Context, payload any, out any) (*http.Response, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.openRouterBaseURL+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+e.openRouterAPIKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("HTTP-Referer", "https://github.com/textaday/textaday")
+	req.Header.Set("X-Title", "textaday")
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		return nil, fmt.Errorf("openrouter chat completion: %s", resp.Status)
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func buildDetails(fields map[string]string) string {
+	labels := []string{"moddate", "day", "author", "period", "birth", "death", "lang", "category", "title", "origin", "publishday"}
+	lines := make([]string, 0, len(labels))
+	for _, key := range labels {
+		if value := fields[key]; value != "" {
+			lines = append(lines, fmt.Sprintf("%s: %s", titleLabel(key), value))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func renderMessages(doc Document) []string {
+	parts := []struct{ label, body string }{
+		{"Details", doc.Details},
+		{"Resume", doc.Resume},
+		{"Header", doc.Header},
+		{"Content", doc.Content},
+		{"AI Summary", doc.Summary},
+	}
+	messages := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if strings.TrimSpace(part.body) == "" {
+			continue
+		}
+		messages = append(messages, fmt.Sprintf("%s\n\n%s", part.label, strings.TrimSpace(part.body)))
+	}
+	return messages
+}
+
+func summarize(doc Document) string {
+	sections := []string{doc.Fields["title"], doc.Fields["author"], doc.Fields["category"], firstSentence(doc.Fields["content"])}
+	parts := make([]string, 0, len(sections))
+	for _, section := range sections {
+		if text := strings.TrimSpace(section); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	if len(parts) == 0 {
+		return "A text-a-day entry worth reading closely."
+	}
+	return strings.Join(parts, " • ")
+}
+
+func outputBlock(raw string) string {
+	start := strings.Index(strings.ToLower(raw), "<output")
+	if start < 0 {
+		return ""
+	}
+	innerStart := strings.Index(raw[start:], ">")
+	if innerStart < 0 {
+		return ""
+	}
+	innerStart += start + 1
+	end := strings.LastIndex(strings.ToLower(raw), "</output>")
+	if end < 0 || end <= innerStart {
+		return ""
+	}
+	return raw[innerStart:end]
+}
+
+func extractTag(raw, tag string) string {
+	open := "<" + tag + ">"
+	close := "</" + tag + ">"
+	start := strings.Index(strings.ToLower(raw), strings.ToLower(open))
+	if start < 0 {
+		return ""
+	}
+	start += len(open)
+	end := strings.Index(strings.ToLower(raw[start:]), strings.ToLower(close))
+	if end < 0 {
+		return ""
+	}
+	return cleanText(raw[start : start+end])
+}
+
+func cleanText(raw string) string {
+	text := html.UnescapeString(raw)
+	text = strings.ReplaceAll(text, "\r", "")
+	text = stripTags(text)
+	text = strings.Join(strings.Fields(text), " ")
+	return strings.TrimSpace(text)
+}
+
+func stripTags(raw string) string {
+	var buf bytes.Buffer
+	inTag := false
+	for _, r := range raw {
+		switch r {
+		case '<':
+			inTag = true
+		case '>':
+			inTag = false
+		default:
+			if !inTag {
+				buf.WriteRune(r)
+			}
+		}
+	}
+	return buf.String()
+}
+
+func wrapText(text string, width int) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	paras := strings.Split(text, "\n")
+	out := make([]string, 0, len(paras))
+	for _, para := range paras {
+		para = strings.TrimSpace(para)
+		if para == "" {
+			continue
+		}
+		out = append(out, wrapParagraph(para, width))
+	}
+	return strings.Join(out, "\n\n")
+}
+
+func wrapParagraph(text string, width int) string {
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(words)/4+1)
+	var current strings.Builder
+	for _, word := range words {
+		if current.Len() == 0 {
+			current.WriteString(word)
+			continue
+		}
+		if current.Len()+1+len(word) > width {
+			lines = append(lines, current.String())
+			current.Reset()
+			current.WriteString(word)
+			continue
+		}
+		current.WriteString(" ")
+		current.WriteString(word)
+	}
+	if current.Len() > 0 {
+		lines = append(lines, current.String())
+	}
+	return strings.Join(lines, "\n")
+}
+
+func firstSentence(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	for i, r := range text {
+		if r == '.' || r == '!' || r == '?' {
+			if i > 24 {
+				return strings.TrimSpace(text[:i+1])
+			}
+		}
+	}
+	if len(text) > 160 {
+		return strings.TrimSpace(text[:160]) + "..."
+	}
+	return text
+}
+
+func orderedFields() []string {
+	return []string{"id", "moddate", "day", "author", "period", "birth", "death", "lang", "category", "title", "origin", "publishday", "resume", "header", "content"}
+}
+
+func cloneStrings(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	cloned := make(map[string]string, len(values))
+	for key, value := range values {
+		cloned[key] = value
+	}
+	return cloned
+}
+
+func titleLabel(key string) string {
+	key = strings.ReplaceAll(key, "_", " ")
+	parts := strings.Fields(key)
+	for i, part := range parts {
+		if len(part) == 0 {
+			continue
+		}
+		parts[i] = strings.ToUpper(part[:1]) + strings.ToLower(part[1:])
+	}
+	return strings.Join(parts, " ")
+}
+
+func decodeDocument(raw string) (Document, error) {
+	var doc Document
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return Document{}, err
+	}
+	if doc.Fields == nil {
+		doc.Fields = map[string]string{}
+	}
+	return doc, nil
+}
+
+func sqliteDSN(path string) string {
+	return "file:" + filepath.ToSlash(path) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+}
+
+func yearMonth(day time.Time) string {
+	return filepath.Join(fmt.Sprintf("%04d", day.Year()), fmt.Sprintf("%02d", int(day.Month())))
+}
+
+func dayKey(day time.Time) string {
+	return day.UTC().Format("2006-01-02")
+}
+
+func fileHasResume(raw string) bool {
+	return strings.Contains(strings.ToLower(raw), "resume")
+}

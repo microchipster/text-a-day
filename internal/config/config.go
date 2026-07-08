@@ -6,21 +6,24 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"textaday/internal/model"
 )
 
 type Config struct {
-	DataDir           string             `json:"data_dir"`
-	Timezone          string             `json:"timezone"`
-	ManagementRoom    string             `json:"management_room"`
-	SharedSpaceName   string             `json:"shared_space_name"`
-	DefaultDailyTime  string             `json:"default_daily_time"`
-	MatrixHomeserver  string             `json:"matrix_homeserver"`
-	MatrixAccessToken string             `json:"matrix_access_token"`
-	MatrixUserID      string             `json:"matrix_user_id"`
-	Streams           []model.StreamSpec `json:"streams"`
+	DataDir                  string             `json:"data_dir"`
+	Timezone                 string             `json:"timezone"`
+	ManagementRoom           string             `json:"management_room"`
+	SharedSpaceName          string             `json:"shared_space_name"`
+	DefaultDailyTime         string             `json:"default_daily_time"`
+	MatrixHomeserver         string             `json:"matrix_homeserver"`
+	MatrixAccessToken        string             `json:"matrix_access_token"`
+	MatrixUserID             string             `json:"matrix_user_id"`
+	TextADayOpenRouterAPIKey string             `json:"text_a_day_openrouter_api_key,omitempty"`
+	TextADayOpenRouterModel  string             `json:"text_a_day_openrouter_model,omitempty"`
+	Streams                  []model.StreamSpec `json:"streams"`
 }
 
 func Default() Config {
@@ -39,7 +42,7 @@ func Default() Config {
 				Enabled:   model.BoolPtr(true),
 				Room:      model.RoomSpec{Name: "Text A Day", Topic: "Daily literary text and summary", Kind: string(model.StreamKindPublic)},
 				Schedule:  model.ScheduleSpec{DailyAt: "09:00", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "html", Path: filepath.Join(fixtures, "text-a-day.html"), URL: "", Format: "text-a-day"},
+				Source:    model.SourceSpec{Kind: "text_a_day", URL: "https://www.itssauquet.com/pilot", Format: "text-a-day"},
 				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
 			},
 			{
@@ -49,7 +52,7 @@ func Default() Config {
 				Enabled:   model.BoolPtr(true),
 				Room:      model.RoomSpec{Name: "Quote of the Day", Topic: "Daily quote with quality filtering", Kind: string(model.StreamKindPublic)},
 				Schedule:  model.ScheduleSpec{DailyAt: "09:15", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "quote_csv", Path: filepath.Join(fixtures, "quote_of_the_day.csv")},
+				Source:    model.SourceSpec{Kind: "quote_text", Path: "quote_of_the_day.txt"},
 				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
 			},
 			{
@@ -209,6 +212,8 @@ func Load(path string) (Config, error) {
 	if cfg.DefaultDailyTime == "" {
 		cfg.DefaultDailyTime = "09:00"
 	}
+	migrateTextADay(&cfg)
+	migrateQuoteCorpus(&cfg)
 	return cfg, nil
 }
 
@@ -265,4 +270,33 @@ func (c Config) Location() (*time.Location, error) {
 		return time.UTC, nil
 	}
 	return time.LoadLocation(c.Timezone)
+}
+
+func migrateTextADay(cfg *Config) {
+	for i := range cfg.Streams {
+		if cfg.Streams[i].ID != "text-a-day" {
+			continue
+		}
+		if cfg.Streams[i].Source.Kind == "html" || cfg.Streams[i].Source.Kind == "" {
+			cfg.Streams[i].Source.Kind = "text_a_day"
+		}
+		if cfg.Streams[i].Source.URL == "" {
+			cfg.Streams[i].Source.URL = "https://www.itssauquet.com/pilot"
+		}
+		cfg.Streams[i].Source.Path = ""
+	}
+}
+
+func migrateQuoteCorpus(cfg *Config) {
+	for i := range cfg.Streams {
+		if cfg.Streams[i].ID != "quote-of-the-day" {
+			continue
+		}
+		if cfg.Streams[i].Source.Kind == "quote_csv" || cfg.Streams[i].Source.Kind == "quote" || cfg.Streams[i].Source.Kind == "csv" {
+			cfg.Streams[i].Source.Kind = "quote_text"
+		}
+		if cfg.Streams[i].Source.Path == "" || strings.HasSuffix(cfg.Streams[i].Source.Path, "quote_of_the_day.csv") {
+			cfg.Streams[i].Source.Path = "quote_of_the_day.txt"
+		}
+	}
 }

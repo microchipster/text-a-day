@@ -1,7 +1,7 @@
 # Text a Day Scrape and Summary
 
 Goal:
-- port the legacy text-a-day scraper into the new Go bot as a daily content pipeline
+- port the text-a-day scraper into the new Go bot as a daily content pipeline
 
 Backlog:
 - fetch the source document or HTML page
