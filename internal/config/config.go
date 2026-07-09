@@ -21,6 +21,7 @@ type Config struct {
 	MatrixHomeserver         string             `json:"matrix_homeserver"`
 	MatrixAccessToken        string             `json:"matrix_access_token"`
 	MatrixUserID             string             `json:"matrix_user_id"`
+	MatrixCryptoPickleKey    string             `json:"matrix_crypto_pickle_key"`
 	TextADayOpenRouterAPIKey string             `json:"text_a_day_openrouter_api_key,omitempty"`
 	TextADayOpenRouterModel  string             `json:"text_a_day_openrouter_model,omitempty"`
 	Streams                  []model.StreamSpec `json:"streams"`
@@ -63,106 +64,6 @@ func Default() Config {
 				Room:      model.RoomSpec{Name: "Word of the Day", Topic: "Daily vocab word, meaning, and sentence", Kind: string(model.StreamKindPublic)},
 				Schedule:  model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
 				Source:    model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join(fixtures, "vocab.csv"), KnownWordsPath: filepath.Join(fixtures, "known_words.txt"), ExcludedPath: filepath.Join(fixtures, "known_words.txt"), WeightBias: 1.0},
-				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
-			},
-			{
-				ID:        "today-in-history",
-				Name:      "Today in History",
-				Kind:      model.StreamKindPublic,
-				Enabled:   model.BoolPtr(true),
-				Room:      model.RoomSpec{Name: "Today in History", Topic: "Daily historical bite", Kind: string(model.StreamKindPublic)},
-				Schedule:  model.ScheduleSpec{DailyAt: "09:45", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "json", Path: filepath.Join(fixtures, "history.json"), WeightBias: 1.0},
-				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
-			},
-			{
-				ID:        "news-brief",
-				Name:      "News Brief",
-				Kind:      model.StreamKindPublic,
-				Enabled:   model.BoolPtr(true),
-				Room:      model.RoomSpec{Name: "News Brief", Topic: "Fresh clustered news summary", Kind: string(model.StreamKindPublic)},
-				Schedule:  model.ScheduleSpec{DailyAt: "10:00", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "json", Path: filepath.Join(fixtures, "news.json"), WeightBias: 1.0},
-				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
-			},
-			{
-				ID:        "apod",
-				Name:      "NASA APOD",
-				Kind:      model.StreamKindPublic,
-				Enabled:   model.BoolPtr(true),
-				Room:      model.RoomSpec{Name: "NASA APOD", Topic: "Astronomy picture and caption", Kind: string(model.StreamKindPublic)},
-				Schedule:  model.ScheduleSpec{DailyAt: "10:15", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "json", Path: filepath.Join(fixtures, "apod.json"), WeightBias: 1.0},
-				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
-			},
-			{
-				ID:        "foreign-language-word",
-				Name:      "Foreign Language Word",
-				Kind:      model.StreamKindPublic,
-				Enabled:   model.BoolPtr(true),
-				Room:      model.RoomSpec{Name: "Foreign Language Word", Topic: "Daily vocabulary practice", Kind: string(model.StreamKindPublic)},
-				Schedule:  model.ScheduleSpec{DailyAt: "10:30", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "json", Path: filepath.Join(fixtures, "language.json"), WeightBias: 1.0},
-				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
-			},
-			{
-				ID:        "math-concept",
-				Name:      "Math Concept",
-				Kind:      model.StreamKindPublic,
-				Enabled:   model.BoolPtr(true),
-				Room:      model.RoomSpec{Name: "Math Concept", Topic: "Daily math bite", Kind: string(model.StreamKindPublic)},
-				Schedule:  model.ScheduleSpec{DailyAt: "10:45", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "json", Path: filepath.Join(fixtures, "math.json"), WeightBias: 1.0},
-				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
-			},
-			{
-				ID:        "science-concept",
-				Name:      "Science Concept",
-				Kind:      model.StreamKindPublic,
-				Enabled:   model.BoolPtr(true),
-				Room:      model.RoomSpec{Name: "Science Concept", Topic: "Daily science bite", Kind: string(model.StreamKindPublic)},
-				Schedule:  model.ScheduleSpec{DailyAt: "11:00", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "json", Path: filepath.Join(fixtures, "science.json"), WeightBias: 1.0},
-				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
-			},
-			{
-				ID:        "weather-brief",
-				Name:      "Weather Brief",
-				Kind:      model.StreamKindPublic,
-				Enabled:   model.BoolPtr(true),
-				Room:      model.RoomSpec{Name: "Weather Brief", Topic: "Useful daily weather brief", Kind: string(model.StreamKindPublic)},
-				Schedule:  model.ScheduleSpec{DailyAt: "11:15", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "json", Path: filepath.Join(fixtures, "weather.json"), WeightBias: 1.0},
-				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
-			},
-			{
-				ID:        "market-brief",
-				Name:      "Market Brief",
-				Kind:      model.StreamKindPublic,
-				Enabled:   model.BoolPtr(true),
-				Room:      model.RoomSpec{Name: "Market Brief", Topic: "Useful daily market brief", Kind: string(model.StreamKindPublic)},
-				Schedule:  model.ScheduleSpec{DailyAt: "11:30", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "json", Path: filepath.Join(fixtures, "market.json"), WeightBias: 1.0},
-				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
-			},
-			{
-				ID:        "book-bites",
-				Name:      "Book Bites",
-				Kind:      model.StreamKindPrivate,
-				Enabled:   model.BoolPtr(true),
-				Room:      model.RoomSpec{Name: "Book Bites", Topic: "Slow steady reading progress", Kind: string(model.StreamKindPrivate)},
-				Schedule:  model.ScheduleSpec{DailyAt: "12:00", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "book", Path: filepath.Join(fixtures, "book.txt"), WeightBias: 1.0},
-				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
-			},
-			{
-				ID:        "anki-drill",
-				Name:      "Anki Drill",
-				Kind:      model.StreamKindPrivate,
-				Enabled:   model.BoolPtr(true),
-				Room:      model.RoomSpec{Name: "Anki Drill", Topic: "Study cards with feedback", Kind: string(model.StreamKindPrivate)},
-				Schedule:  model.ScheduleSpec{DailyAt: "12:15", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "anki_csv", Path: filepath.Join(fixtures, "anki.csv"), Metadata: map[string]string{"presentation_mode": "multiple_choice", "choices": "red|blue|green|yellow"}, WeightBias: 1.0},
 				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
 			},
 		},
@@ -245,6 +146,14 @@ func (c Config) Validate() error {
 	}
 	if (c.MatrixHomeserver == "") != (c.MatrixAccessToken == "") {
 		return errors.New("matrix homeserver and access token must be configured together")
+	}
+	if c.MatrixEnabled() {
+		if strings.TrimSpace(c.MatrixUserID) == "" {
+			return errors.New("matrix user id must be configured when Matrix is enabled")
+		}
+		if strings.TrimSpace(c.MatrixCryptoPickleKey) == "" {
+			return errors.New("matrix crypto pickle key must be configured when Matrix is enabled")
+		}
 	}
 	seen := map[string]struct{}{}
 	for _, stream := range c.Streams {

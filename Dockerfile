@@ -9,7 +9,6 @@ COPY cmd/. cmd/.
 COPY internal/. internal/.
 COPY fixtures/. fixtures/.
 COPY data/quote_of_the_day.txt data/quote_of_the_day.txt
-COPY .git .git
 
 RUN chmod +x ./build-go.sh ./docker-run.sh && ./build-go.sh
 

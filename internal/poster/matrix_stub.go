@@ -1,0 +1,45 @@
+//go:build !matrix
+
+package poster
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"textaday/internal/model"
+)
+
+type MatrixPoster struct{}
+
+func NewMatrixPoster(context.Context, string, string, string, string, string, string, *log.Logger) (*MatrixPoster, error) {
+	return nil, fmt.Errorf("matrix support not built in; rebuild with the matrix tag")
+}
+
+func (p *MatrixPoster) Start(context.Context) error { return fmt.Errorf("matrix support not built in") }
+func (p *MatrixPoster) Close() error                { return nil }
+func (p *MatrixPoster) EnsureSpace(context.Context, string) (string, error) {
+	return "", fmt.Errorf("matrix support not built in")
+}
+func (p *MatrixPoster) EnsureRoom(context.Context, model.StreamSpec) (string, error) {
+	return "", fmt.Errorf("matrix support not built in")
+}
+func (p *MatrixPoster) AddRoomToSpace(context.Context, string, string) error {
+	return fmt.Errorf("matrix support not built in")
+}
+func (p *MatrixPoster) RemoveRoomFromSpace(context.Context, string, string) error {
+	return fmt.Errorf("matrix support not built in")
+}
+func (p *MatrixPoster) LeaveRoom(context.Context, string) error {
+	return fmt.Errorf("matrix support not built in")
+}
+func (p *MatrixPoster) InviteUser(context.Context, string, string) error {
+	return fmt.Errorf("matrix support not built in")
+}
+func (p *MatrixPoster) Post(context.Context, model.Post) error {
+	return fmt.Errorf("matrix support not built in")
+}
+func (p *MatrixPoster) PostMessages(context.Context, string, []string) error {
+	return fmt.Errorf("matrix support not built in")
+}
+func (p *MatrixPoster) SetCommandHandler(func(context.Context, string) (string, error)) {}

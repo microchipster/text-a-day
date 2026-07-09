@@ -445,8 +445,8 @@
         "repeat_delay_days": 3650,
         "max_candidates": 128
       },
-      "created_at": "2026-07-06T22:47:35.851425579Z",
-      "updated_at": "2026-07-07T22:14:22.753417246Z"
+      "created_at": "2026-07-09T18:57:31.808191057Z",
+      "updated_at": "2026-07-09T18:58:23.774767865Z"
     },
     "science-concept": {
       "id": "science-concept",
@@ -523,8 +523,8 @@
         "repeat_delay_days": 3650,
         "max_candidates": 128
       },
-      "created_at": "2026-07-06T22:47:35.850911689Z",
-      "updated_at": "2026-07-07T22:14:22.752563623Z"
+      "created_at": "2026-07-09T18:57:31.806587715Z",
+      "updated_at": "2026-07-09T18:58:23.774226801Z"
     },
     "today-in-history": {
       "id": "today-in-history",
@@ -640,8 +640,8 @@
         "repeat_delay_days": 3650,
         "max_candidates": 128
       },
-      "created_at": "2026-07-06T22:47:35.853090472Z",
-      "updated_at": "2026-07-07T22:14:22.756016268Z"
+      "created_at": "2026-07-09T18:57:31.808786625Z",
+      "updated_at": "2026-07-09T18:58:23.775131592Z"
     }
   },
   "selections": [],

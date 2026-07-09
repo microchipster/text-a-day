@@ -24,6 +24,7 @@ func main() {
 	var exampleConfig bool
 	var generateRegistration bool
 	var runOnce bool
+	var uninstall bool
 	var verbose bool
 
 	flag.StringVar(&configPath, "c", "config.yaml", "path to the bot config file")
@@ -32,6 +33,7 @@ func main() {
 	flag.BoolVar(&exampleConfig, "e", false, "generate example config file and exit")
 	flag.BoolVar(&generateRegistration, "g", false, "generate registration file and exit")
 	flag.BoolVar(&runOnce, "once", false, "run due jobs once and exit")
+	flag.BoolVar(&uninstall, "uninstall", false, "clean up Matrix rooms, spaces, and runtime state, then exit")
 	flag.BoolVar(&verbose, "v", false, "enable verbose logging")
 	flag.Usage = func() { printHelp(os.Stdout, rootHelp()) }
 	flag.Parse()
@@ -90,6 +92,11 @@ func main() {
 				logger.Fatalf("streams: %v", err)
 			}
 			return
+		case "list":
+			if err := runStreams(ctx, logger, previewConfigPath(configPath)); err != nil {
+				logger.Fatalf("list: %v", err)
+			}
+			return
 		case "help":
 			if len(args) > 1 {
 				printHelp(os.Stdout, commandHelp(args[1]))
@@ -106,6 +113,13 @@ func main() {
 	service, err := app.New(ctx, absoluteConfig, logger)
 	if err != nil {
 		logger.Fatalf("initialize bot: %v", err)
+	}
+
+	if uninstall {
+		if err := service.Uninstall(ctx); err != nil {
+			logger.Fatalf("uninstall: %v", err)
+		}
+		return
 	}
 
 	if runOnce {

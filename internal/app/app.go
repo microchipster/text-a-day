@@ -83,11 +83,25 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 		configPath: configPath,
 	}
 	if cfg.MatrixEnabled() {
-		svc.poster = poster.NewMatrixPoster(cfg.MatrixHomeserver, cfg.MatrixAccessToken, cfg.MatrixUserID, logger)
+		matrixPoster, err := poster.NewMatrixPoster(ctx, cfg.MatrixHomeserver, cfg.MatrixAccessToken, cfg.MatrixUserID, cfg.MatrixCryptoPickleKey, cfg.ManagementRoom, cfg.DataDir, logger)
+		if err != nil {
+			return nil, err
+		}
+		svc.poster = matrixPoster
 	} else {
 		svc.poster = poster.NewMemoryPoster()
 	}
 	svc.manager = management.New(svc)
+	if matrixPoster, ok := svc.poster.(interface {
+		SetCommandHandler(func(context.Context, string) (string, error))
+	}); ok {
+		matrixPoster.SetCommandHandler(svc.FormatCommand)
+	}
+	if starter, ok := svc.poster.(interface{ Start(context.Context) error }); ok {
+		if err := starter.Start(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if err := svc.registerConfiguredStreams(ctx); err != nil {
 		return nil, err
 	}
@@ -508,6 +522,11 @@ func (s *Service) RemoveStream(ctx context.Context, streamID string) error {
 }
 
 func (s *Service) Uninstall(ctx context.Context) error {
+	if closer, ok := s.poster.(interface{ Close() error }); ok {
+		if err := closer.Close(); err != nil {
+			return err
+		}
+	}
 	rooms := s.store.Status().Rooms
 	spaces := map[string]struct{}{}
 	for _, room := range rooms {
@@ -528,6 +547,12 @@ func (s *Service) Uninstall(ctx context.Context) error {
 	if err := s.store.Reset(); err != nil {
 		return err
 	}
+	s.config.MatrixHomeserver = ""
+	s.config.MatrixAccessToken = ""
+	s.config.MatrixUserID = ""
+	s.config.MatrixCryptoPickleKey = ""
+	s.config.TextADayOpenRouterAPIKey = ""
+	s.config.TextADayOpenRouterModel = ""
 	s.config.Streams = nil
 	if err := s.saveConfig(); err != nil {
 		return err

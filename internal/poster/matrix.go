@@ -1,60 +1,254 @@
+//go:build matrix
+// +build matrix
+
 package poster
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/rs/zerolog"
+	"go.mau.fi/util/dbutil"
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/crypto"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+	"maunium.net/go/mautrix/sqlstatestore"
+	_ "modernc.org/sqlite"
 
 	"textaday/internal/model"
 )
 
 type MatrixPoster struct {
-	homeserver  string
-	accessToken string
-	userID      string
-	client      *http.Client
-	logger      *log.Logger
+	client         *mautrix.Client
+	cryptoHelper   *matrixCryptoHelper
+	crypto         *crypto.OlmMachine
+	stateStore     *sqlstatestore.SQLStateStore
+	cryptoStore    *crypto.SQLCryptoStore
+	db             *dbutil.Database
+	logger         *log.Logger
+	managementRoom string
+	commandHandler func(context.Context, string) (string, error)
+
 	mu          sync.Mutex
+	roomNames   map[id.RoomID]string
+	roomAliases map[id.RoomID]string
 	spaceIDs    map[string]string
 	roomIDs     map[string]string
-	transaction atomic.Uint64
+
+	startOnce sync.Once
+	stopOnce  sync.Once
+	syncCtx   context.Context
+	syncStop  context.CancelFunc
+	syncDone  chan struct{}
 }
 
-func NewMatrixPoster(homeserver, accessToken, userID string, logger *log.Logger) *MatrixPoster {
-	return &MatrixPoster{
-		homeserver:  strings.TrimRight(homeserver, "/"),
-		accessToken: accessToken,
-		userID:      userID,
-		client:      &http.Client{Timeout: 30 * time.Second},
-		logger:      logger,
-		spaceIDs:    map[string]string{},
-		roomIDs:     map[string]string{},
+func NewMatrixPoster(ctx context.Context, homeserver, accessToken, userID, pickleKey, managementRoom, dataDir string, logger *log.Logger) (*MatrixPoster, error) {
+	if logger == nil {
+		logger = log.New(os.Stdout, "textaday: ", log.LstdFlags|log.LUTC)
+	}
+	if strings.TrimSpace(homeserver) == "" {
+		return nil, fmt.Errorf("matrix homeserver is required")
+	}
+	if strings.TrimSpace(accessToken) == "" {
+		return nil, fmt.Errorf("matrix access token is required")
+	}
+	if strings.TrimSpace(userID) == "" {
+		return nil, fmt.Errorf("matrix user id is required")
+	}
+	if strings.TrimSpace(pickleKey) == "" {
+		return nil, fmt.Errorf("matrix crypto pickle key is required")
+	}
+	if strings.TrimSpace(dataDir) == "" {
+		dataDir = "data"
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	client, err := mautrix.NewClient(homeserver, id.UserID(userID), accessToken)
+	if err != nil {
+		return nil, err
+	}
+
+	if client.Syncer == nil {
+		client.Syncer = mautrix.NewDefaultSyncer()
+	}
+
+	resp, err := client.Whoami(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if resp.UserID != "" {
+		client.UserID = resp.UserID
+	}
+	if resp.DeviceID == "" {
+		return nil, fmt.Errorf("matrix whoami returned no device id")
+	}
+	client.DeviceID = resp.DeviceID
+
+	dbPath := filepath.Join(dataDir, "matrix.db")
+	rawDB, err := sql.Open("sqlite", sqliteDSN(dbPath))
+	if err != nil {
+		return nil, err
+	}
+	rawDB.SetMaxOpenConns(1)
+	if err := rawDB.PingContext(ctx); err != nil {
+		rawDB.Close()
+		return nil, err
+	}
+
+	db, err := dbutil.NewWithDB(rawDB, "sqlite")
+	if err != nil {
+		rawDB.Close()
+		return nil, err
+	}
+	zeroLog := zerolog.New(os.Stdout).Level(zerolog.WarnLevel)
+	dbLogger := dbutil.ZeroLoggerPtr(&zeroLog)
+	stateStore := sqlstatestore.NewSQLStateStore(db, dbLogger, false)
+	cryptoStore := crypto.NewSQLCryptoStore(db, dbLogger, string(client.UserID), client.DeviceID, []byte(pickleKey))
+	if err := stateStore.Database.Upgrade(ctx); err != nil {
+		rawDB.Close()
+		return nil, err
+	}
+	if err := cryptoStore.DB.Upgrade(ctx); err != nil {
+		rawDB.Close()
+		return nil, err
+	}
+	machine := crypto.NewOlmMachine(client, &zeroLog, cryptoStore, stateStore)
+	client.StateStore = stateStore
+	client.Store = cryptoStore
+	helper := &matrixCryptoHelper{machine: machine}
+	client.Crypto = helper
+
+	poster := &MatrixPoster{
+		client:         client,
+		cryptoHelper:   helper,
+		crypto:         machine,
+		stateStore:     stateStore,
+		cryptoStore:    cryptoStore,
+		db:             db,
+		logger:         logger,
+		managementRoom: strings.TrimSpace(managementRoom),
+		roomNames:      map[id.RoomID]string{},
+		roomAliases:    map[id.RoomID]string{},
+		spaceIDs:       map[string]string{},
+		roomIDs:        map[string]string{},
+	}
+
+	return poster, nil
+}
+
+func (p *MatrixPoster) Start(ctx context.Context) error {
+	var startErr error
+	p.startOnce.Do(func() {
+		if p == nil || p.client == nil || p.crypto == nil {
+			startErr = fmt.Errorf("matrix poster is not initialized")
+			return
+		}
+		if err := p.crypto.Load(ctx); err != nil {
+			startErr = err
+			return
+		}
+		if err := p.crypto.ShareKeys(ctx, 0); err != nil {
+			p.logger.Printf("matrix key upload: %v", err)
+		}
+		syncer, ok := p.client.Syncer.(mautrix.ExtensibleSyncer)
+		if !ok {
+			startErr = fmt.Errorf("matrix syncer does not support event hooks")
+			return
+		}
+		syncer.OnSync(p.client.DontProcessOldEvents)
+		syncer.OnEvent(p.client.StateStoreSyncHandler)
+		syncer.OnSync(p.crypto.ProcessSyncResponse)
+		syncer.OnEventType(event.StateRoomName, p.handleRoomNameEvent)
+		syncer.OnEventType(event.StateCanonicalAlias, p.handleRoomAliasEvent)
+		syncer.OnEventType(event.EventMessage, p.handleMessageEvent)
+
+		p.syncCtx, p.syncStop = context.WithCancel(ctx)
+		p.syncDone = make(chan struct{})
+		go p.runSyncLoop()
+	})
+	return startErr
+}
+
+func (p *MatrixPoster) runSyncLoop() {
+	defer func() {
+		if p.syncDone != nil {
+			close(p.syncDone)
+		}
+	}()
+	if p.syncCtx == nil || p.client == nil {
+		return
+	}
+	for {
+		if err := p.client.SyncWithContext(p.syncCtx); err != nil && !errors.Is(err, context.Canceled) {
+			p.logger.Printf("matrix sync stopped: %v", err)
+		}
+		if p.syncCtx.Err() != nil {
+			return
+		}
+		time.Sleep(10 * time.Second)
 	}
 }
 
+func (p *MatrixPoster) Close() error {
+	if p == nil {
+		return nil
+	}
+	p.stopOnce.Do(func() {
+		if p.syncStop != nil {
+			p.syncStop()
+		}
+		if p.client != nil {
+			p.client.StopSync()
+		}
+		if p.crypto != nil {
+			p.crypto.Destroy()
+		}
+		if p.db != nil {
+			_ = p.db.Close()
+		}
+		if p.syncDone != nil {
+			<-p.syncDone
+		}
+	})
+	return nil
+}
+
 func (p *MatrixPoster) EnsureSpace(ctx context.Context, name string) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("space name is required")
+	}
 	p.mu.Lock()
 	if id, ok := p.spaceIDs[name]; ok {
 		p.mu.Unlock()
 		return id, nil
 	}
 	p.mu.Unlock()
-	roomID, err := p.createRoom(ctx, roomCreateRequest{Name: name, Topic: name, Preset: "private_chat", Visibility: "private", CreationContent: map[string]any{"type": "m.space"}})
+	roomID, err := p.client.CreateRoom(ctx, &mautrix.ReqCreateRoom{
+		Name:            name,
+		Topic:           name,
+		Preset:          "private_chat",
+		Visibility:      "private",
+		CreationContent: map[string]any{"type": "m.space"},
+	})
 	if err != nil {
 		return "", err
 	}
 	p.mu.Lock()
-	p.spaceIDs[name] = roomID
+	p.spaceIDs[name] = roomID.RoomID.String()
 	p.mu.Unlock()
-	return roomID, nil
+	return roomID.RoomID.String(), nil
 }
 
 func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (string, error) {
@@ -67,28 +261,40 @@ func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (s
 		return id, nil
 	}
 	p.mu.Unlock()
+
 	preset := "private_chat"
 	visibility := "private"
 	if spec.Kind == model.StreamKindPublic {
 		preset = "public_chat"
 		visibility = "public"
 	}
-	roomID, err := p.createRoom(ctx, roomCreateRequest{Name: spec.Room.Name, Topic: spec.Room.Topic, Preset: preset, Visibility: visibility})
+	roomID, err := p.client.CreateRoom(ctx, &mautrix.ReqCreateRoom{
+		Name:       spec.Room.Name,
+		Topic:      spec.Room.Topic,
+		Preset:     preset,
+		Visibility: visibility,
+		InitialState: []*event.Event{{
+			Type:      event.StateEncryption,
+			StateKey:  stringPtr(""),
+			Content:   event.Content{Parsed: &event.EncryptionEventContent{Algorithm: id.AlgorithmMegolmV1}},
+			Timestamp: 0,
+		}},
+	})
 	if err != nil {
 		return "", err
 	}
+	result := roomID.RoomID.String()
 	p.mu.Lock()
-	p.roomIDs[spec.ID] = roomID
+	p.roomIDs[spec.ID] = result
 	p.mu.Unlock()
-	return roomID, nil
+	return result, nil
 }
 
 func (p *MatrixPoster) AddRoomToSpace(ctx context.Context, spaceID, roomID string) error {
 	if spaceID == "" || roomID == "" {
 		return fmt.Errorf("space and room ids are required")
 	}
-	body := map[string]any{"via": p.viaServers(), "suggested": true}
-	_, err := p.doJSON(ctx, http.MethodPut, "/_matrix/client/v3/rooms/"+url.PathEscape(spaceID)+"/state/m.space.child/"+url.PathEscape(roomID), body, nil)
+	_, err := p.client.SendStateEvent(ctx, id.RoomID(spaceID), event.StateSpaceChild, roomID, &event.SpaceChildEventContent{Via: p.viaServers(), Suggested: true})
 	return err
 }
 
@@ -96,7 +302,8 @@ func (p *MatrixPoster) RemoveRoomFromSpace(ctx context.Context, spaceID, roomID 
 	if spaceID == "" || roomID == "" {
 		return fmt.Errorf("space and room ids are required")
 	}
-	_, err := p.doJSON(ctx, http.MethodDelete, "/_matrix/client/v3/rooms/"+url.PathEscape(spaceID)+"/state/m.space.child/"+url.PathEscape(roomID), nil, nil)
+	path := p.client.BuildClientURL("rooms", id.RoomID(spaceID), "state", event.StateSpaceChild, roomID)
+	_, err := p.client.MakeRequest(ctx, http.MethodDelete, path, nil, nil)
 	return err
 }
 
@@ -104,15 +311,19 @@ func (p *MatrixPoster) LeaveRoom(ctx context.Context, roomID string) error {
 	if roomID == "" {
 		return fmt.Errorf("room id is required")
 	}
-	_, err := p.doJSON(ctx, http.MethodPost, "/_matrix/client/v3/rooms/"+url.PathEscape(roomID)+"/leave", map[string]string{}, nil)
-	return err
+	_, err := p.client.LeaveRoom(ctx, id.RoomID(roomID))
+	if err != nil {
+		return err
+	}
+	_, _ = p.client.ForgetRoom(ctx, id.RoomID(roomID))
+	return nil
 }
 
 func (p *MatrixPoster) InviteUser(ctx context.Context, roomID, userID string) error {
 	if roomID == "" || userID == "" {
 		return fmt.Errorf("room and user ids are required")
 	}
-	_, err := p.doJSON(ctx, http.MethodPost, "/_matrix/client/v3/rooms/"+url.PathEscape(roomID)+"/invite", map[string]string{"user_id": userID}, nil)
+	_, err := p.client.InviteUser(ctx, id.RoomID(roomID), &mautrix.ReqInviteUser{UserID: id.UserID(userID)})
 	return err
 }
 
@@ -121,7 +332,11 @@ func (p *MatrixPoster) Post(ctx context.Context, post model.Post) error {
 	if body == "" {
 		body = strings.TrimSpace(strings.Join(append([]string{post.Title}, post.Messages...), "\n\n"))
 	}
-	return p.PostMessages(ctx, post.RoomID, []string{body})
+	if body == "" {
+		return nil
+	}
+	_, err := p.client.SendText(ctx, id.RoomID(post.RoomID), body)
+	return err
 }
 
 func (p *MatrixPoster) PostMessages(ctx context.Context, roomID string, messages []string) error {
@@ -130,85 +345,149 @@ func (p *MatrixPoster) PostMessages(ctx context.Context, roomID string, messages
 		if body == "" {
 			continue
 		}
-		req := map[string]string{"msgtype": "m.text", "body": body}
-		_, err := p.doJSON(ctx, http.MethodPut, "/_matrix/client/v3/rooms/"+url.PathEscape(roomID)+"/send/m.room.message/"+p.txnID(), req, nil)
-		if err != nil {
+		if _, err := p.client.SendText(ctx, id.RoomID(roomID), body); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-type roomCreateRequest struct {
-	Name            string         `json:"name,omitempty"`
-	Topic           string         `json:"topic,omitempty"`
-	Preset          string         `json:"preset,omitempty"`
-	Visibility      string         `json:"visibility,omitempty"`
-	CreationContent map[string]any `json:"creation_content,omitempty"`
+func (p *MatrixPoster) SetCommandHandler(handler func(context.Context, string) (string, error)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.commandHandler = handler
 }
 
-type roomCreateResponse struct {
-	RoomID string `json:"room_id"`
+func (p *MatrixPoster) handleRoomNameEvent(ctx context.Context, evt *event.Event) {
+	if evt == nil || evt.RoomID == "" {
+		return
+	}
+	content, ok := evt.Content.Parsed.(*event.RoomNameEventContent)
+	if !ok || content == nil {
+		return
+	}
+	p.mu.Lock()
+	p.roomNames[evt.RoomID] = strings.TrimSpace(content.Name)
+	p.mu.Unlock()
 }
 
-func (p *MatrixPoster) createRoom(ctx context.Context, req roomCreateRequest) (string, error) {
-	var res roomCreateResponse
-	if _, err := p.doJSON(ctx, http.MethodPost, "/_matrix/client/v3/createRoom", req, &res); err != nil {
-		return "", err
+func (p *MatrixPoster) handleRoomAliasEvent(ctx context.Context, evt *event.Event) {
+	if evt == nil || evt.RoomID == "" {
+		return
 	}
-	if res.RoomID == "" {
-		return "", fmt.Errorf("matrix createRoom returned no room_id")
+	content, ok := evt.Content.Parsed.(*event.CanonicalAliasEventContent)
+	if !ok || content == nil {
+		return
 	}
-	return res.RoomID, nil
+	p.mu.Lock()
+	if content.Alias != "" {
+		p.roomAliases[evt.RoomID] = string(content.Alias)
+	}
+	p.mu.Unlock()
 }
 
-func (p *MatrixPoster) doJSON(ctx context.Context, method, path string, in any, out any) (*http.Response, error) {
-	var body bytes.Buffer
-	if in != nil {
-		if err := json.NewEncoder(&body).Encode(in); err != nil {
-			return nil, err
-		}
+func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event) {
+	if evt == nil || evt.RoomID == "" || evt.Sender == p.client.UserID {
+		return
 	}
-	req, err := http.NewRequestWithContext(ctx, method, p.homeserver+path, &body)
+	content, ok := evt.Content.Parsed.(*event.MessageEventContent)
+	if !ok || content == nil {
+		return
+	}
+	if !p.matchesManagementRoom(evt.RoomID) {
+		return
+	}
+	body := strings.TrimSpace(content.Body)
+	if body == "" {
+		return
+	}
+	p.mu.Lock()
+	handler := p.commandHandler
+	p.mu.Unlock()
+	if handler == nil {
+		return
+	}
+	output, err := handler(ctx, body)
 	if err != nil {
-		return nil, err
+		output = err.Error()
 	}
-	req.Header.Set("Authorization", "Bearer "+p.accessToken)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
+	output = strings.TrimSpace(output)
+	if output == "" {
+		return
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		defer resp.Body.Close()
-		return nil, fmt.Errorf("matrix %s %s: %s", method, path, resp.Status)
+	if _, err := p.client.SendText(ctx, evt.RoomID, output); err != nil {
+		p.logger.Printf("matrix command reply failed: %v", err)
 	}
-	if out != nil {
-		defer resp.Body.Close()
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-			return nil, err
-		}
-	} else {
-		defer resp.Body.Close()
+}
+
+func (p *MatrixPoster) matchesManagementRoom(roomID id.RoomID) bool {
+	if p == nil {
+		return false
 	}
-	return resp, nil
+	configured := strings.TrimSpace(p.managementRoom)
+	if configured == "" {
+		return true
+	}
+	if string(roomID) == configured {
+		return true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if name, ok := p.roomNames[roomID]; ok && strings.EqualFold(name, configured) {
+		return true
+	}
+	if alias, ok := p.roomAliases[roomID]; ok && alias == configured {
+		return true
+	}
+	return false
 }
 
 func (p *MatrixPoster) viaServers() []string {
-	if p.homeserver == "" {
+	if p == nil || p.client == nil || p.client.HomeserverURL == nil {
 		return nil
 	}
-	host := strings.TrimPrefix(p.homeserver, "https://")
-	host = strings.TrimPrefix(host, "http://")
-	if idx := strings.IndexByte(host, '/'); idx >= 0 {
-		host = host[:idx]
-	}
+	host := strings.TrimSpace(p.client.HomeserverURL.Host)
 	if host == "" {
 		return nil
 	}
 	return []string{host}
 }
 
-func (p *MatrixPoster) txnID() string {
-	return fmt.Sprintf("textaday-%d", p.transaction.Add(1))
+func sqliteDSN(path string) string {
+	return "file:" + filepath.ToSlash(path) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+}
+
+func stringPtr(value string) *string {
+	return &value
+}
+
+type matrixCryptoHelper struct {
+	machine *crypto.OlmMachine
+}
+
+func (h *matrixCryptoHelper) Encrypt(ctx context.Context, roomID id.RoomID, evtType event.Type, content any) (*event.EncryptedEventContent, error) {
+	return h.machine.EncryptMegolmEvent(ctx, roomID, evtType, content)
+}
+
+func (h *matrixCryptoHelper) Decrypt(ctx context.Context, evt *event.Event) (*event.Event, error) {
+	decrypted, err := h.machine.DecryptMegolmEvent(ctx, evt)
+	if err != nil {
+		return nil, err
+	}
+	if decrypted == nil {
+		return evt, nil
+	}
+	return decrypted, nil
+}
+
+func (h *matrixCryptoHelper) WaitForSession(ctx context.Context, roomID id.RoomID, senderKey id.SenderKey, sessionID id.SessionID, timeout time.Duration) bool {
+	return h.machine.WaitForSession(ctx, roomID, senderKey, sessionID, timeout)
+}
+
+func (h *matrixCryptoHelper) RequestSession(ctx context.Context, roomID id.RoomID, senderKey id.SenderKey, sessionID id.SessionID, userID id.UserID, deviceID id.DeviceID) {
+	_ = h.machine.SendRoomKeyRequest(ctx, roomID, senderKey, sessionID, "", map[id.UserID][]id.DeviceID{userID: []id.DeviceID{deviceID}})
+}
+
+func (h *matrixCryptoHelper) Init(ctx context.Context) error {
+	return h.machine.Load(ctx)
 }
