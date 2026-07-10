@@ -44,3 +44,35 @@ func TestQuoteSourceParsesPlaintextCorpus(t *testing.T) {
 		t.Fatalf("unexpected body %q", got)
 	}
 }
+
+func TestQuoteSourceParsesHeaderCSVCorpus(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quotes.csv")
+	content := strings.Join([]string{
+		"quote,author,category",
+		"\"You know you're in love when you can't fall asleep because reality is finally better than your dreams.\",Dr. Seuss,love",
+		"\"Darkness cannot drive out darkness: only light can do that.\",\"Martin Luther King Jr., A Testament of Hope: The Essential Writings and Speeches\",inspirational",
+	}, "\n")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write corpus: %v", err)
+	}
+	source := QuoteSource{Spec: model.SourceSpec{Kind: "quote_text", Path: path}}
+	candidates, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatalf("candidates: %v", err)
+	}
+	if len(candidates) != 2 {
+		t.Fatalf("expected 2 candidates, got %d", len(candidates))
+	}
+	if got := candidates[0].Title; got != "Dr. Seuss" {
+		t.Fatalf("unexpected title %q", got)
+	}
+	if got := candidates[0].Metadata["category"]; got != "love" {
+		t.Fatalf("unexpected category %q", got)
+	}
+	if got := candidates[1].Title; !strings.Contains(got, "Martin Luther King Jr.") {
+		t.Fatalf("unexpected second title %q", got)
+	}
+	if got := candidates[1].Body; !strings.Contains(got, "Darkness cannot drive out darkness") {
+		t.Fatalf("unexpected second body %q", got)
+	}
+}

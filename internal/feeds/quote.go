@@ -98,26 +98,128 @@ func parseQuoteCSV(raw, path string, weightBias float64) ([]model.Candidate, err
 	if err != nil {
 		return nil, err
 	}
-	items := make([]model.Candidate, 0, len(records))
-	for i, record := range records {
-		if len(record) == 0 {
-			continue
-		}
-		itemID := strings.TrimSpace(field(record, 0))
-		if itemID == "" {
-			itemID = fmt.Sprintf("%s-%d", baseName(path), i)
-		}
-		quote := field(record, 1)
-		author := field(record, 2)
-		if quote == "" || author == "" {
-			continue
-		}
-		items = append(items, model.Candidate{SourceID: path, ItemID: itemID, Title: author, Body: formatQuoteBody(quote, author), Weight: 1 + weightBias, Metadata: map[string]string{"author": author}})
+	items, err := parseQuoteCSVRecords(records, path, weightBias)
+	if err != nil {
+		return nil, err
 	}
 	if len(items) == 0 {
 		return nil, fmt.Errorf("quote source %s has no usable entries", path)
 	}
 	return items, nil
+}
+
+func parseQuoteCSVRecords(records [][]string, path string, weightBias float64) ([]model.Candidate, error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+	headers, headerNames := quoteCSVHeaderMap(records[0])
+	start := 0
+	if headers != nil {
+		start = 1
+	}
+	items := make([]model.Candidate, 0, len(records)-start)
+	for i := start; i < len(records); i++ {
+		record := records[i]
+		if len(record) == 0 {
+			continue
+		}
+		candidate, ok := quoteCSVRecordToCandidate(record, path, i, weightBias, headers, headerNames)
+		if !ok {
+			continue
+		}
+		items = append(items, candidate)
+	}
+	return items, nil
+}
+
+func quoteCSVHeaderMap(record []string) (map[string]int, map[int]string) {
+	if len(record) == 0 {
+		return nil, nil
+	}
+	indices := map[string]int{}
+	names := map[int]string{}
+	for i, raw := range record {
+		name := normalizeQuoteCSVHeader(raw)
+		names[i] = name
+		switch name {
+		case "id", "item_id", "itemid":
+			indices["id"] = i
+		case "quote", "text", "body":
+			indices["quote"] = i
+		case "author", "by", "source":
+			indices["author"] = i
+		case "category", "tag", "tags":
+			indices["category"] = i
+		}
+	}
+	if _, ok := indices["quote"]; !ok {
+		return nil, nil
+	}
+	if _, ok := indices["author"]; !ok {
+		return nil, nil
+	}
+	return indices, names
+}
+
+func normalizeQuoteCSVHeader(text string) string {
+	text = strings.ToLower(strings.TrimSpace(text))
+	text = strings.Trim(text, " \t\r\n\"')(")
+	text = strings.ReplaceAll(text, " ", "_")
+	text = strings.ReplaceAll(text, "-", "_")
+	return text
+}
+
+func quoteCSVRecordToCandidate(record []string, path string, index int, weightBias float64, headers map[string]int, headerNames map[int]string) (model.Candidate, bool) {
+	itemID := ""
+	quote := ""
+	author := ""
+	metadata := map[string]string{}
+
+	if headers != nil {
+		if idx, ok := headers["id"]; ok {
+			itemID = field(record, idx)
+		}
+		if idx, ok := headers["quote"]; ok {
+			quote = field(record, idx)
+		}
+		if idx, ok := headers["author"]; ok {
+			author = field(record, idx)
+		}
+		if idx, ok := headers["category"]; ok {
+			category := field(record, idx)
+			if category != "" {
+				metadata["category"] = category
+				metadata["tags"] = category
+			}
+		}
+		for i, value := range record {
+			if i == headers["id"] || i == headers["quote"] || i == headers["author"] || i == headers["category"] {
+				continue
+			}
+			value = strings.TrimSpace(value)
+			if value == "" {
+				continue
+			}
+			key := headerNames[i]
+			if key == "" {
+				key = fmt.Sprintf("field_%d", i)
+			}
+			metadata[key] = value
+		}
+	} else {
+		itemID = strings.TrimSpace(field(record, 0))
+		quote = field(record, 1)
+		author = field(record, 2)
+	}
+
+	if itemID == "" {
+		itemID = fmt.Sprintf("%s-%d", baseName(path), index)
+	}
+	if quote == "" || author == "" {
+		return model.Candidate{}, false
+	}
+	metadata["author"] = author
+	return model.Candidate{SourceID: path, ItemID: itemID, Title: author, Body: formatQuoteBody(quote, author), Weight: 1 + weightBias, Metadata: metadata}, true
 }
 
 func splitBlocks(lines []string) [][]string {

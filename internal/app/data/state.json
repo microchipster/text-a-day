@@ -33,7 +33,7 @@
       "source": {
         "kind": "text_a_day",
         "path": "",
-        "url": "http://127.0.0.1:46247",
+        "url": "http://127.0.0.1:41771",
         "format": "",
         "known_words_path": "",
         "excluded_path": "",
@@ -49,8 +49,8 @@
         "repeat_delay_days": 3650,
         "max_candidates": 128
       },
-      "created_at": "2026-07-07T21:02:12.708502958Z",
-      "updated_at": "2026-07-07T21:02:12.708503015Z"
+      "created_at": "2026-07-09T22:57:27.506673646Z",
+      "updated_at": "2026-07-09T22:57:27.506673692Z"
     }
   },
   "selections": [],
