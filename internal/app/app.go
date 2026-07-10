@@ -234,7 +234,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
 	}
-	rec := model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, Title: choice.Title, Status: "shown", Reason: decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}
+	rec := model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Status: "shown", Reason: decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}
 	if err := s.store.RecordSelection(rec); err != nil {
 		return "", err
 	}
@@ -359,7 +359,7 @@ func (s *Service) sourceFor(spec model.StreamSpec) (feeds.Source, error) {
 		source = &feeds.StaticSource{Spec: spec.Source}
 	case "csv", "quote_csv", "quote", "quote_text", "quote_plaintext", "vocab_csv", "vocab":
 		if normalizeKind(spec.Source.Kind) == "quote_text" || normalizeKind(spec.Source.Kind) == "quote_plaintext" {
-			spec.Source.Path = s.resolveDataPath(spec.Source.Path, "quote_of_the_day.txt")
+			spec.Source.Path = s.resolveDataPath(spec.Source.Path, "quote_of_the_day.csv")
 			source = &feeds.QuoteSource{Spec: spec.Source}
 			break
 		}
@@ -707,17 +707,18 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 		return "", err
 	}
 	rec := model.SelectionRecord{
-		StreamID:   spec.ID,
-		RoomID:     roomID,
-		SourceID:   result.Candidate.SourceID,
-		ItemID:     result.Candidate.ItemID,
-		Title:      result.Candidate.Title,
-		Status:     "shown",
-		Reason:     "text-a-day",
-		SelectedAt: now.UTC(),
-		ShownAt:    now.UTC(),
-		Weight:     result.Candidate.Weight,
-		Metadata:   result.Candidate.Metadata,
+		StreamID:           spec.ID,
+		RoomID:             roomID,
+		SourceID:           result.Candidate.SourceID,
+		ItemID:             result.Candidate.ItemID,
+		ContentFingerprint: result.Candidate.Fingerprint(),
+		Title:              result.Candidate.Title,
+		Status:             "shown",
+		Reason:             "text-a-day",
+		SelectedAt:         now.UTC(),
+		ShownAt:            now.UTC(),
+		Weight:             result.Candidate.Weight,
+		Metadata:           result.Candidate.Metadata,
 	}
 	if err := s.store.RecordSelection(rec); err != nil {
 		return "", err

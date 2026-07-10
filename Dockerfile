@@ -8,6 +8,7 @@ COPY go.mod go.sum *.yaml *.sh ./
 COPY cmd/. cmd/.
 COPY internal/. internal/.
 COPY fixtures/. fixtures/.
+COPY data/quote_of_the_day.csv data/quote_of_the_day.csv
 COPY data/quote_of_the_day.txt data/quote_of_the_day.txt
 
 RUN chmod +x ./build-go.sh ./docker-run.sh && ./build-go.sh
@@ -24,6 +25,7 @@ RUN apk add --no-cache ffmpeg su-exec ca-certificates bash jq curl yq-go olm tzd
 COPY --from=go-builder /build/textaday /usr/bin/textaday
 COPY --from=go-builder /build/docker-run.sh /docker-run.sh
 COPY --from=go-builder /build/fixtures /opt/textaday/fixtures
+COPY --from=go-builder /build/data/quote_of_the_day.csv /opt/textaday/quote_of_the_day.csv
 COPY --from=go-builder /build/data/quote_of_the_day.txt /opt/textaday/quote_of_the_day.txt
 VOLUME /data
 

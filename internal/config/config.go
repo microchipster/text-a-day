@@ -53,7 +53,7 @@ func Default() Config {
 				Enabled:   model.BoolPtr(true),
 				Room:      model.RoomSpec{Name: "Quote of the Day", Topic: "Daily quote with quality filtering", Kind: string(model.StreamKindPublic)},
 				Schedule:  model.ScheduleSpec{DailyAt: "09:15", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "quote_text", Path: "quote_of_the_day.txt"},
+				Source:    model.SourceSpec{Kind: "quote_text", Path: "quote_of_the_day.csv"},
 				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
 			},
 			{
@@ -204,8 +204,8 @@ func migrateQuoteCorpus(cfg *Config) {
 		if cfg.Streams[i].Source.Kind == "quote_csv" || cfg.Streams[i].Source.Kind == "quote" || cfg.Streams[i].Source.Kind == "csv" {
 			cfg.Streams[i].Source.Kind = "quote_text"
 		}
-		if cfg.Streams[i].Source.Path == "" || strings.HasSuffix(cfg.Streams[i].Source.Path, "quote_of_the_day.csv") {
-			cfg.Streams[i].Source.Path = "quote_of_the_day.txt"
+		if cfg.Streams[i].Source.Path == "" {
+			cfg.Streams[i].Source.Path = "quote_of_the_day.csv"
 		}
 	}
 }

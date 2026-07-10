@@ -8,9 +8,11 @@ import (
 )
 
 type fakeHistory struct {
-	seen   map[string]time.Time
-	never  map[string]bool
-	scores map[string]float64
+	seenFingerprints  map[string]time.Time
+	seen              map[string]time.Time
+	neverFingerprints map[string]bool
+	never             map[string]bool
+	scores            map[string]float64
 }
 
 func (f fakeHistory) SeenAt(_, itemID string) (time.Time, bool) {
@@ -18,7 +20,16 @@ func (f fakeHistory) SeenAt(_, itemID string) (time.Time, bool) {
 	return v, ok
 }
 
+func (f fakeHistory) SeenFingerprint(contentFingerprint string) (time.Time, bool) {
+	v, ok := f.seenFingerprints[contentFingerprint]
+	return v, ok
+}
+
 func (f fakeHistory) NeverShow(itemID string) bool { return f.never[itemID] }
+
+func (f fakeHistory) NeverShowFingerprint(contentFingerprint string) bool {
+	return f.neverFingerprints[contentFingerprint]
+}
 
 func (f fakeHistory) FeedbackScore(_, itemID string) float64 { return f.scores[itemID] }
 
@@ -47,5 +58,21 @@ func TestPickSkipsNeverShow(t *testing.T) {
 	}
 	if choice.ItemID != "b" {
 		t.Fatalf("expected non-filtered candidate, got %q", choice.ItemID)
+	}
+}
+
+func TestPickSkipsDuplicateContentAcrossItems(t *testing.T) {
+	engine := New(1)
+	dup := model.Candidate{ItemID: "a", Title: "Hello", Body: "World"}
+	choice, _, err := engine.Pick(time.Now(), "stream", []model.Candidate{
+		dup,
+		{ItemID: "b", Title: "Hello", Body: "World"},
+		{ItemID: "c", Title: "Different", Body: "Content"},
+	}, fakeHistory{seenFingerprints: map[string]time.Time{dup.Fingerprint(): time.Now()}}, false, time.Hour)
+	if err != nil {
+		t.Fatalf("pick: %v", err)
+	}
+	if choice.ItemID != "c" {
+		t.Fatalf("expected duplicate content to be skipped, got %q", choice.ItemID)
 	}
 }

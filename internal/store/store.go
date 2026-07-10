@@ -191,6 +191,34 @@ func (s *Store) RecordSelection(rec model.SelectionRecord) error {
 	return s.persist()
 }
 
+func (s *Store) SeenFingerprint(contentFingerprint string) (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.state.Selections) - 1; i >= 0; i-- {
+		rec := s.state.Selections[i]
+		if rec.ContentFingerprint == contentFingerprint && rec.Status == "shown" {
+			seen := rec.ShownAt
+			if seen.IsZero() {
+				seen = rec.SelectedAt
+			}
+			return seen, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func (s *Store) NeverShowFingerprint(contentFingerprint string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.state.Selections) - 1; i >= 0; i-- {
+		rec := s.state.Selections[i]
+		if rec.ContentFingerprint == contentFingerprint && rec.Status == "never-show" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) RecordFeedback(rec model.FeedbackRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

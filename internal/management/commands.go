@@ -51,6 +51,11 @@ func (h *Handler) Handle(ctx context.Context, input string, now time.Time) (stri
 			return "usage: run <stream-id>", nil
 		}
 		return h.cp.RunStream(ctx, fields[1], now)
+	case "again":
+		if len(fields) < 2 {
+			return "usage: again <stream-id>", nil
+		}
+		return h.cp.RunStream(ctx, fields[1], now)
 	case "history":
 		if len(fields) < 2 {
 			return "usage: history <stream-id> [limit]", nil
@@ -116,6 +121,7 @@ func (h *Handler) help() string {
 		"status - show bot status",
 		"streams - list stream ids",
 		"run <stream-id> - run a single stream immediately",
+		"again <stream-id> - request another sampled item for a stream",
 		"history <stream-id> [limit] - show recent selections",
 		"feedback <stream-id> <item-id> <score> <note...> - record feedback",
 		"feedbacks <stream-id> [limit] - show recent feedback",

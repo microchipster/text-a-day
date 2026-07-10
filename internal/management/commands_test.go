@@ -64,6 +64,17 @@ func TestHandleInvite(t *testing.T) {
 	}
 }
 
+func TestHandleAgain(t *testing.T) {
+	h := New(fakeControlPlane{streams: []model.StreamSpec{{ID: "quote-of-the-day"}}})
+	output, err := h.Handle(context.Background(), "again quote-of-the-day", time.Now())
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if output != "ran" {
+		t.Fatalf("unexpected output: %q", output)
+	}
+}
+
 func TestHandleUndeploy(t *testing.T) {
 	h := New(fakeControlPlane{streams: []model.StreamSpec{{ID: "book"}}})
 	output, err := h.Handle(context.Background(), "undeploy book", time.Now())

@@ -1,6 +1,11 @@
 package model
 
-import "time"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+	"time"
+)
 
 type StreamKind string
 
@@ -73,6 +78,27 @@ type Candidate struct {
 	Metadata map[string]string `json:"metadata"`
 }
 
+func (c Candidate) Fingerprint() string {
+	parts := make([]string, 0, 2+len(c.Messages))
+	if title := strings.TrimSpace(strings.ToLower(c.Title)); title != "" {
+		parts = append(parts, "title:"+title)
+	}
+	if body := strings.TrimSpace(strings.ToLower(c.Body)); body != "" {
+		parts = append(parts, "body:"+body)
+	}
+	for _, message := range c.Messages {
+		if message = strings.TrimSpace(strings.ToLower(message)); message != "" {
+			parts = append(parts, "message:"+message)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	joined := strings.Join(parts, "\n")
+	sum := sha256.Sum256([]byte(joined))
+	return hex.EncodeToString(sum[:])
+}
+
 func (c Candidate) AsPost(streamID, roomID string) Post {
 	return Post{
 		StreamID: streamID,
@@ -109,17 +135,18 @@ type Post struct {
 }
 
 type SelectionRecord struct {
-	StreamID   string            `json:"stream_id"`
-	RoomID     string            `json:"room_id"`
-	SourceID   string            `json:"source_id"`
-	ItemID     string            `json:"item_id"`
-	Title      string            `json:"title"`
-	Status     string            `json:"status"`
-	Reason     string            `json:"reason"`
-	SelectedAt time.Time         `json:"selected_at"`
-	ShownAt    time.Time         `json:"shown_at"`
-	Weight     float64           `json:"weight"`
-	Metadata   map[string]string `json:"metadata"`
+	StreamID           string            `json:"stream_id"`
+	RoomID             string            `json:"room_id"`
+	SourceID           string            `json:"source_id"`
+	ItemID             string            `json:"item_id"`
+	ContentFingerprint string            `json:"content_fingerprint,omitempty"`
+	Title              string            `json:"title"`
+	Status             string            `json:"status"`
+	Reason             string            `json:"reason"`
+	SelectedAt         time.Time         `json:"selected_at"`
+	ShownAt            time.Time         `json:"shown_at"`
+	Weight             float64           `json:"weight"`
+	Metadata           map[string]string `json:"metadata"`
 }
 
 type FeedbackRecord struct {

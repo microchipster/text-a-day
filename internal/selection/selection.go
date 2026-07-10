@@ -12,7 +12,9 @@ import (
 
 type History interface {
 	SeenAt(streamID, itemID string) (time.Time, bool)
+	SeenFingerprint(contentFingerprint string) (time.Time, bool)
 	NeverShow(itemID string) bool
+	NeverShowFingerprint(contentFingerprint string) bool
 	FeedbackScore(streamID, itemID string) float64
 }
 
@@ -49,13 +51,19 @@ func (e *Engine) Pick(now time.Time, streamID string, candidates []model.Candida
 		if candidate.ItemID == "" {
 			continue
 		}
-		if history != nil && history.NeverShow(candidate.ItemID) {
+		fingerprint := candidate.Fingerprint()
+		if history != nil && (history.NeverShow(candidate.ItemID) || (fingerprint != "" && history.NeverShowFingerprint(fingerprint))) {
 			skipped++
 			continue
 		}
 		seenAt, seen := time.Time{}, false
 		if history != nil {
 			seenAt, seen = history.SeenAt(streamID, candidate.ItemID)
+			if fingerprint != "" {
+				if fingerprintSeenAt, fingerprintSeen := history.SeenFingerprint(fingerprint); fingerprintSeen {
+					seenAt, seen = fingerprintSeenAt, true
+				}
+			}
 		}
 		if seen && repeatDelay > 0 && now.Sub(seenAt) < repeatDelay {
 			skipped++

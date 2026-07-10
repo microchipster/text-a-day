@@ -39,3 +39,26 @@ func TestStorePersistsSelectionsAndFeedback(t *testing.T) {
 		t.Fatalf("expected 1 feedback, got %d", got)
 	}
 }
+
+func TestStoreTracksContentFingerprints(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	const fingerprint = "abc123"
+	selectedAt := time.Date(2026, 7, 6, 9, 0, 0, 0, time.UTC)
+	if err := st.RecordSelection(model.SelectionRecord{StreamID: "stream", RoomID: "!room", ItemID: "item", ContentFingerprint: fingerprint, Status: "shown", SelectedAt: selectedAt, ShownAt: selectedAt}); err != nil {
+		t.Fatalf("record selection: %v", err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if got, ok := reopened.SeenFingerprint(fingerprint); !ok || !got.Equal(selectedAt) {
+		t.Fatalf("expected seen fingerprint at %v, got %v ok=%v", selectedAt, got, ok)
+	}
+	if reopened.NeverShowFingerprint(fingerprint) {
+		t.Fatal("fingerprint unexpectedly marked never-show")
+	}
+}
