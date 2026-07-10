@@ -3,9 +3,12 @@ package feeds
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"textaday/internal/model"
@@ -35,6 +38,7 @@ func (c *CorpusSource) Candidates(_ context.Context, state model.StreamState) ([
 		return nil, state, err
 	}
 	skipWords := loadSkipWords(c.Spec.KnownWordsPath, c.Spec.ExcludedPath)
+	histogram := loadWordHistogram(c.Spec.HistogramPath)
 	items := make([]model.Candidate, 0, len(records))
 	for i, record := range records {
 		if len(record) == 0 {
@@ -47,12 +51,73 @@ func (c *CorpusSource) Candidates(_ context.Context, state model.StreamState) ([
 		if shouldSkipCorpusCandidate(candidate, skipWords, c.Spec.Kind) {
 			continue
 		}
+		if NormalizeKind(c.Spec.Kind) == "vocab_csv" || NormalizeKind(c.Spec.Kind) == "vocab" {
+			candidate.Weight = vocabularyWeight(candidate, histogram, c.Spec.WeightBias)
+		}
 		items = append(items, candidate)
 		if c.Spec.Limit > 0 && len(items) >= c.Spec.Limit {
 			break
 		}
 	}
 	return items, state, nil
+}
+
+func vocabularyWeight(candidate model.Candidate, histogram map[string]float64, bias float64) float64 {
+	count := histogram[normalizeWord(candidate.Title)]
+	if count < 0 {
+		count = 0
+	}
+	// Lower observed frequency gets a modest boost without making selection deterministic.
+	return 1 + bias/(1+math.Log1p(count))
+}
+
+func loadWordHistogram(path string) map[string]float64 {
+	result := map[string]float64{}
+	if path == "" {
+		return result
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return result
+	}
+	if strings.HasSuffix(strings.ToLower(path), ".json") {
+		var object map[string]float64
+		if json.Unmarshal(raw, &object) == nil {
+			for word, count := range object {
+				result[normalizeWord(word)] = count
+			}
+			return result
+		}
+		var records []struct {
+			Word  string  `json:"word"`
+			Count float64 `json:"count"`
+		}
+		if json.Unmarshal(raw, &records) == nil {
+			for _, record := range records {
+				result[normalizeWord(record.Word)] = record.Count
+			}
+		}
+		return result
+	}
+	reader := csv.NewReader(strings.NewReader(string(raw)))
+	reader.FieldsPerRecord = -1
+	records, err := reader.ReadAll()
+	if err != nil {
+		return result
+	}
+	for index, record := range records {
+		if len(record) < 2 {
+			continue
+		}
+		if index == 0 && strings.EqualFold(strings.TrimSpace(record[0]), "word") {
+			continue
+		}
+		count, err := strconv.ParseFloat(strings.TrimSpace(record[1]), 64)
+		if err == nil {
+			result[normalizeWord(record[0])] = count
+		}
+	}
+	return result
 }
 
 func (c *CorpusSource) recordToCandidate(index int, record []string) model.Candidate {

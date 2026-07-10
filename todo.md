@@ -20,7 +20,7 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 - [x] keep room-id overrides in `vars.yml` only so non-admin users cannot point streams at arbitrary rooms
 - [x] de-duplicate stream content across history and sources
 - [x] if a stream runs out of fresh content or fetches fail, fall back to an older item at random and include a warning with context about the failure
-- [ ] let users upload or point the bot at a word histogram in csv or json so word-of-the-day can bias toward unfamiliar words
+- [x] let users upload or point the bot at a word histogram in csv or json so word-of-the-day can bias toward unfamiliar words
 - [ ] let a private DM upload histogram apply only to that user
 - [ ] let each user converse with the bot in a DM
 - [ ] let users discover and join the public space and public rooms by default

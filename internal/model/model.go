@@ -35,6 +35,7 @@ type SourceSpec struct {
 	Format          string            `json:"format"`
 	KnownWordsPath  string            `json:"known_words_path"`
 	ExcludedPath    string            `json:"excluded_path"`
+	HistogramPath   string            `json:"histogram_path"`
 	Fields          map[string]string `json:"fields"`
 	Metadata        map[string]string `json:"metadata"`
 	Limit           int               `json:"limit"`
