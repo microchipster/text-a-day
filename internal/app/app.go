@@ -251,6 +251,11 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 
 func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string, error) {
 	if spec.Room.RoomID != "" {
+		if room, ok := s.store.Room(spec.ID); !ok || room.RoomID != spec.Room.RoomID || room.SpaceID != spec.Room.SpaceID || room.Name != spec.Room.Name || room.Kind != string(spec.Kind) {
+			if err := s.store.SetRoom(model.RoomState{StreamID: spec.ID, RoomID: spec.Room.RoomID, SpaceID: spec.Room.SpaceID, Name: spec.Room.Name, Kind: string(spec.Kind), CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
+				return "", err
+			}
+		}
 		return spec.Room.RoomID, nil
 	}
 	if room, ok := s.store.Room(spec.ID); ok && room.RoomID != "" {

@@ -13,7 +13,9 @@ import (
 func TestCLIStreamsAndListWorkWithoutMatrixTag(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join("..", ".."))
 	configPath := filepath.Join(t.TempDir(), "textaday.json")
-	if err := config.Default().Save(configPath); err != nil {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	if err := cfg.Save(configPath); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
 

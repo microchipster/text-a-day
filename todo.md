@@ -16,8 +16,8 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 
 - [ ] let users request another word of the day or quote of the day from the bot because those are sampled from our own data, not an external live feed
 - [ ] keep management-room commands for shared configuration such as frequency, scheduling, and other global settings
-- [ ] allow config to pin a specific room id for a stream so a stream can post into an existing room instead of always creating a new one
-- [ ] keep room-id overrides in `vars.yml` only so non-admin users cannot point streams at arbitrary rooms
+- [x] allow config to pin a specific room id for a stream so a stream can post into an existing room instead of always creating a new one
+- [x] keep room-id overrides in `vars.yml` only so non-admin users cannot point streams at arbitrary rooms
 - [ ] de-duplicate stream content across history and sources
 - [ ] if a stream runs out of fresh content or fetches fail, fall back to an older item at random and include a warning with context about the failure
 - [ ] let users upload or point the bot at a word histogram in csv or json so word-of-the-day can bias toward unfamiliar words
