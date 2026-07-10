@@ -62,3 +62,17 @@ func TestStoreTracksContentFingerprints(t *testing.T) {
 		t.Fatal("fingerprint unexpectedly marked never-show")
 	}
 }
+
+func TestStoreReturnsLastShownItemForFallback(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := st.RecordSelection(model.SelectionRecord{StreamID: "stream", ItemID: "old", Title: "Old", Body: "Body", Status: "shown"}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	record, ok := st.LastShown("stream")
+	if !ok || record.ItemID != "old" || record.Body != "Body" {
+		t.Fatalf("unexpected fallback record: %+v, ok=%v", record, ok)
+	}
+}

@@ -306,6 +306,18 @@ func (s *Store) RecentSelections(streamID string, limit int) []model.SelectionRe
 	return result
 }
 
+func (s *Store) LastShown(streamID string) (model.SelectionRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.state.Selections) - 1; i >= 0; i-- {
+		rec := s.state.Selections[i]
+		if rec.StreamID == streamID && rec.Status == "shown" {
+			return rec, true
+		}
+	}
+	return model.SelectionRecord{}, false
+}
+
 func (s *Store) Status() model.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()

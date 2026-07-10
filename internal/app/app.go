@@ -220,11 +220,19 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	}
 	candidates, nextState, err := src.Candidates(ctx, state)
 	if err != nil {
-		return "", err
+		choice, warning, ok := s.fallbackCandidate(spec.ID, fmt.Errorf("source failed: %w", err))
+		if !ok {
+			return "", err
+		}
+		return s.postFallback(ctx, spec, choice, warning, now)
 	}
 	choice, decision, err := s.selector.Pick(now, spec.ID, candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
 	if err != nil {
-		return "", err
+		choice, warning, ok := s.fallbackFromCandidates(now, spec, candidates, err)
+		if !ok {
+			return "", err
+		}
+		return s.postFallback(ctx, spec, choice, warning, now)
 	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {
@@ -234,7 +242,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
 	}
-	rec := model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Status: "shown", Reason: decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}
+	rec := model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Body: choice.Body, Status: "shown", Reason: decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}
 	if err := s.store.RecordSelection(rec); err != nil {
 		return "", err
 	}
@@ -247,6 +255,47 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 		return "", err
 	}
 	return fmt.Sprintf("posted %s to %s (%s)", spec.ID, roomID, choice.ItemID), nil
+}
+
+func (s *Service) fallbackFromCandidates(now time.Time, spec model.StreamSpec, candidates []model.Candidate, cause error) (model.Candidate, string, bool) {
+	choice, _, err := s.selector.Pick(now, spec.ID, candidates, s.store, false, 0)
+	if err != nil {
+		return model.Candidate{}, "", false
+	}
+	return choice, fmt.Sprintf("No fresh content was available: %v. Reusing an older item.", cause), true
+}
+
+func (s *Service) fallbackCandidate(streamID string, cause error) (model.Candidate, string, bool) {
+	rec, ok := s.store.LastShown(streamID)
+	if !ok || rec.ItemID == "" {
+		return model.Candidate{}, "", false
+	}
+	return model.Candidate{StreamID: streamID, SourceID: rec.SourceID, ItemID: rec.ItemID, Title: rec.Title, Body: rec.Body, Metadata: rec.Metadata, Weight: rec.Weight}, fmt.Sprintf("The source could not be refreshed: %v. Reusing the most recent item.", cause), true
+}
+
+func (s *Service) postFallback(ctx context.Context, spec model.StreamSpec, choice model.Candidate, warning string, now time.Time) (string, error) {
+	roomID, err := s.ensureRoom(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	choice.Metadata = cloneMetadata(choice.Metadata)
+	choice.Metadata["fallback_warning"] = warning
+	choice.Messages = append([]string{warning}, choice.Messages...)
+	if err := s.poster.Post(ctx, choice.AsPost(spec.ID, roomID)); err != nil {
+		return "", err
+	}
+	if err := s.store.RecordSelection(model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Body: choice.Body, Status: "shown", Reason: "fallback: " + warning, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("posted %s to %s (%s) with fallback warning", spec.ID, roomID, choice.ItemID), nil
+}
+
+func cloneMetadata(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in)+1)
+	for key, value := range in {
+		out[key] = value
+	}
+	return out
 }
 
 func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string, error) {
@@ -687,7 +736,19 @@ func (s *Service) previewTextADay(ctx context.Context, spec model.StreamSpec, no
 func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now time.Time) (string, error) {
 	result, err := s.textADay.Inspect(ctx, now)
 	if err != nil {
-		return "", err
+		choice, warning, ok := s.fallbackCandidate(spec.ID, fmt.Errorf("text-a-day fetch failed: %w", err))
+		if !ok {
+			return "", err
+		}
+		roomID, roomErr := s.ensureRoom(ctx, spec)
+		if roomErr != nil {
+			return "", roomErr
+		}
+		messages := []string{warning, choice.Title, choice.Body}
+		if err := s.poster.PostMessages(ctx, roomID, messages); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("posted %s to %s (%s) with fallback warning", spec.ID, roomID, choice.ItemID), nil
 	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {
@@ -713,6 +774,7 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 		ItemID:             result.Candidate.ItemID,
 		ContentFingerprint: result.Candidate.Fingerprint(),
 		Title:              result.Candidate.Title,
+		Body:               result.Candidate.Body,
 		Status:             "shown",
 		Reason:             "text-a-day",
 		SelectedAt:         now.UTC(),
