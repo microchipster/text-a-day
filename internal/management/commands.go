@@ -56,6 +56,8 @@ func (h *Handler) Handle(ctx context.Context, input string, now time.Time) (stri
 			return "usage: again <stream-id>", nil
 		}
 		return h.cp.RunStream(ctx, fields[1], now)
+	case "schedule":
+		return h.schedule(ctx, fields[1:], now)
 	case "history":
 		if len(fields) < 2 {
 			return "usage: history <stream-id> [limit]", nil
@@ -122,6 +124,7 @@ func (h *Handler) help() string {
 		"streams - list stream ids",
 		"run <stream-id> - run a single stream immediately",
 		"again <stream-id> - request another sampled item for a stream",
+		"schedule <stream-id> <HH:MM> [timezone] - update a stream schedule",
 		"history <stream-id> [limit] - show recent selections",
 		"feedback <stream-id> <item-id> <score> <note...> - record feedback",
 		"feedbacks <stream-id> [limit] - show recent feedback",
@@ -133,6 +136,36 @@ func (h *Handler) help() string {
 		"invite <id> <user-id> - invite a user to a stream room",
 		"source <id> <kind> <path> - attach or replace a source for a stream",
 	}, "\n")
+}
+
+func (h *Handler) schedule(ctx context.Context, args []string, now time.Time) (string, error) {
+	if len(args) < 2 {
+		return "usage: schedule <stream-id> <HH:MM> [timezone]", nil
+	}
+	spec, ok := h.cp.ConfiguredStream(args[0])
+	if !ok {
+		return "unknown stream", nil
+	}
+	if _, err := time.Parse("15:04", args[1]); err != nil {
+		return "invalid daily time; use HH:MM", nil
+	}
+	timezone := spec.Schedule.Timezone
+	if len(args) > 2 {
+		timezone = args[2]
+	}
+	if timezone == "" {
+		timezone = "UTC"
+	}
+	if _, err := time.LoadLocation(timezone); err != nil {
+		return "invalid timezone", nil
+	}
+	spec.Schedule.DailyAt = args[1]
+	spec.Schedule.Timezone = timezone
+	spec.UpdatedAt = now
+	if err := h.cp.RegisterStream(ctx, spec); err != nil {
+		return "schedule: " + err.Error(), nil
+	}
+	return fmt.Sprintf("scheduled %s at %s (%s)", spec.ID, spec.Schedule.DailyAt, spec.Schedule.Timezone), nil
 }
 
 func (h *Handler) status() string {

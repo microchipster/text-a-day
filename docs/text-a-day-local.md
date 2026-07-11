@@ -11,7 +11,10 @@ Commands:
 - `go run ./cmd/textaday text-a-day fetch 2026-07-06` forces a fresh fetch into the sqlite cache.
 - `go run ./cmd/textaday text-a-day cache` lists cached days.
 - `go run ./cmd/textaday text-a-day clear-cache` clears the sqlite cache and cached HTML files.
+- `examples/config.yaml` is a minimal CLI configuration example, including the optional global word histogram path.
 - Set `text_a_day_openrouter_api_key` in the config if you want the AI Summary to come from OpenRouter instead of the local fallback summary.
+
+The word histogram accepts either CSV with `word,count` rows or JSON containing either a `{ "word": count }` object or an array of `{ "word": "...", "count": 1 }` records. Lower-frequency words receive a modest selection boost.
 
 Cache layout:
 

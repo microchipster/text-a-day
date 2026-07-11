@@ -15,7 +15,7 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 ## Product direction
 
 - [x] let users request another word of the day or quote of the day from the bot because those are sampled from our own data, not an external live feed
-- [ ] keep management-room commands for shared configuration such as frequency, scheduling, and other global settings
+- [x] keep management-room commands for shared configuration such as frequency, scheduling, and other global settings
 - [x] allow config to pin a specific room id for a stream so a stream can post into an existing room instead of always creating a new one
 - [x] keep room-id overrides in `vars.yml` only so non-admin users cannot point streams at arbitrary rooms
 - [x] de-duplicate stream content across history and sources
@@ -70,6 +70,9 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 
 ## Open questions
 
-- [ ] should the fallback-to-old-item warning be posted in the room as plain text, or as a structured note with metadata?
-- [ ] should the forcing argument for duplicate private spaces be a flag, a subcommand, or a named keyword?
-- [ ] should a mirrored private room keep the same stream schedule and content rules as the public room, or inherit only the stream source and allow local overrides?
+- [x] should the fallback-to-old-item warning be posted in the room as plain text, or as a structured note with metadata?
+  - can be structured note if easy enough
+- [x] should the forcing argument for duplicate private spaces be a flag, a subcommand, or a named keyword?
+  - flag
+- [x] should a mirrored private room keep the same stream schedule and content rules as the public room, or inherit only the stream source and allow local overrides?
+  - let's just inherit, they can create a dedicated private room if they wanted to override

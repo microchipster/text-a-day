@@ -75,6 +75,21 @@ func TestHandleAgain(t *testing.T) {
 	}
 }
 
+func TestHandleSchedule(t *testing.T) {
+	h := New(fakeControlPlane{streams: []model.StreamSpec{{ID: "quote-of-the-day", Schedule: model.ScheduleSpec{Timezone: "UTC"}}}})
+	output, err := h.Handle(context.Background(), "schedule quote-of-the-day 10:30 America/New_York", time.Now())
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if output != "scheduled quote-of-the-day at 10:30 (America/New_York)" {
+		t.Fatalf("unexpected output: %q", output)
+	}
+	output, err = h.Handle(context.Background(), "schedule quote-of-the-day noon", time.Now())
+	if err != nil || output != "invalid daily time; use HH:MM" {
+		t.Fatalf("unexpected invalid-time result: %q, %v", output, err)
+	}
+}
+
 func TestHandleUndeploy(t *testing.T) {
 	h := New(fakeControlPlane{streams: []model.StreamSpec{{ID: "book"}}})
 	output, err := h.Handle(context.Background(), "undeploy book", time.Now())
