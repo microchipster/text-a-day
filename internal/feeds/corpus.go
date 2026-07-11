@@ -2,6 +2,7 @@ package feeds
 
 import (
 	"context"
+	"database/sql"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -12,10 +13,21 @@ import (
 	"strings"
 
 	"textaday/internal/model"
+
+	_ "modernc.org/sqlite"
 )
 
 type CorpusSource struct {
 	Spec model.SourceSpec
+}
+
+type wordEnrichment struct {
+	Definition   string   `json:"definition"`
+	Etymology    string   `json:"etymology"`
+	Synonyms     []string `json:"synonyms"`
+	Antonyms     []string `json:"antonyms"`
+	Examples     []string `json:"examples"`
+	Translations []string `json:"translations"`
 }
 
 func (c *CorpusSource) Describe() string { return c.Spec.Kind }
@@ -39,6 +51,8 @@ func (c *CorpusSource) Candidates(_ context.Context, state model.StreamState) ([
 	}
 	skipWords := loadSkipWords(c.Spec.KnownWordsPath, c.Spec.ExcludedPath)
 	histogram := loadWordHistogram(c.Spec.HistogramPath)
+	dictionary := loadWordEnrichment(c.Spec.DictionaryPath)
+	rhymes := loadWordRhymes(c.Spec.RhymePath)
 	items := make([]model.Candidate, 0, len(records))
 	for i, record := range records {
 		if len(record) == 0 {
@@ -52,6 +66,7 @@ func (c *CorpusSource) Candidates(_ context.Context, state model.StreamState) ([
 			continue
 		}
 		if NormalizeKind(c.Spec.Kind) == "vocab_csv" || NormalizeKind(c.Spec.Kind) == "vocab" {
+			applyWordEnrichment(&candidate, dictionary, rhymes)
 			candidate.Weight = vocabularyWeight(candidate, histogram, c.Spec.WeightBias)
 		}
 		items = append(items, candidate)
@@ -60,6 +75,185 @@ func (c *CorpusSource) Candidates(_ context.Context, state model.StreamState) ([
 		}
 	}
 	return items, state, nil
+}
+
+func applyWordEnrichment(candidate *model.Candidate, dictionary map[string]wordEnrichment, rhymes map[string][]string) {
+	word := normalizeWord(candidate.Title)
+	entry, ok := dictionary[word]
+	if ok {
+		if entry.Definition != "" {
+			candidate.Metadata["definition"] = entry.Definition
+		}
+		if entry.Etymology != "" {
+			candidate.Metadata["etymology"] = entry.Etymology
+		}
+		if len(entry.Synonyms) > 0 {
+			candidate.Metadata["synonyms"] = strings.Join(entry.Synonyms, ", ")
+		}
+		if len(entry.Antonyms) > 0 {
+			candidate.Metadata["antonyms"] = strings.Join(entry.Antonyms, ", ")
+		}
+		if len(entry.Translations) > 0 {
+			candidate.Metadata["translations"] = strings.Join(entry.Translations, ", ")
+		}
+		if len(entry.Examples) > 0 {
+			candidate.Metadata["examples"] = strings.Join(entry.Examples, "\n")
+		}
+		parts := []string{candidate.Body}
+		if entry.Definition != "" && !strings.Contains(candidate.Body, entry.Definition) {
+			parts = append(parts, entry.Definition)
+		}
+		if len(entry.Examples) > 0 {
+			parts = append(parts, "Example: "+entry.Examples[0])
+		}
+		candidate.Body = strings.TrimSpace(strings.Join(nonEmpty(parts), "\n\n"))
+	}
+	if values := rhymes[word]; len(values) > 0 {
+		candidate.Metadata["rhymes"] = strings.Join(values, ", ")
+	}
+}
+
+func nonEmpty(values []string) []string {
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			result = append(result, value)
+		}
+	}
+	return result
+}
+
+func loadWordEnrichment(path string) map[string]wordEnrichment {
+	result := map[string]wordEnrichment{}
+	if path == "" {
+		return result
+	}
+	if strings.HasSuffix(strings.ToLower(path), ".db") || strings.HasSuffix(strings.ToLower(path), ".sqlite") {
+		return loadSQLiteWordEnrichment(path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(raw, &result) != nil {
+		return map[string]wordEnrichment{}
+	}
+	normalized := map[string]wordEnrichment{}
+	for word, entry := range result {
+		normalized[normalizeWord(word)] = entry
+	}
+	return normalized
+}
+
+func loadSQLiteWordEnrichment(path string) map[string]wordEnrichment {
+	result := map[string]wordEnrichment{}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return result
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT word, definition FROM dictionary WHERE word <> ''`)
+	if err != nil {
+		return result
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var word, definition string
+		if rows.Scan(&word, &definition) != nil {
+			continue
+		}
+		entry := result[normalizeWord(word)]
+		entry.Definition = strings.TrimSpace(strings.Join(nonEmpty([]string{entry.Definition, definition}), "; "))
+		result[normalizeWord(word)] = entry
+	}
+	thesaurus, err := db.Query(`SELECT word, synonyms, antonyms FROM thesaurus WHERE word <> ''`)
+	if err == nil {
+		defer thesaurus.Close()
+		for thesaurus.Next() {
+			var word, synonyms, antonyms string
+			if thesaurus.Scan(&word, &synonyms, &antonyms) != nil {
+				continue
+			}
+			key := normalizeWord(word)
+			entry := result[key]
+			entry.Synonyms = appendUnique(entry.Synonyms, splitList(synonyms)...)
+			entry.Antonyms = appendUnique(entry.Antonyms, splitList(antonyms)...)
+			result[key] = entry
+		}
+	}
+	return result
+}
+
+func splitList(value string) []string {
+	return nonEmpty(strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ';' || r == '|' }))
+}
+
+func appendUnique(values []string, additions ...string) []string {
+	seen := make(map[string]struct{}, len(values)+len(additions))
+	for _, value := range values {
+		seen[normalizeWord(value)] = struct{}{}
+	}
+	for _, value := range additions {
+		value = strings.TrimSpace(value)
+		key := normalizeWord(value)
+		if key != "" {
+			if _, ok := seen[key]; !ok {
+				values = append(values, value)
+				seen[key] = struct{}{}
+			}
+		}
+	}
+	return values
+}
+
+func loadWordRhymes(path string) map[string][]string {
+	result := map[string][]string{}
+	if path == "" {
+		return result
+	}
+	if strings.HasSuffix(strings.ToLower(path), ".db") || strings.HasSuffix(strings.ToLower(path), ".sqlite") {
+		return loadSQLiteWordRhymes(path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(raw, &result) != nil {
+		return map[string][]string{}
+	}
+	normalized := map[string][]string{}
+	for word, values := range result {
+		normalized[normalizeWord(word)] = values
+	}
+	return normalized
+}
+
+func loadSQLiteWordRhymes(path string) map[string][]string {
+	result := map[string][]string{}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return result
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT word, last_two_syllables FROM word_variants WHERE last_two_syllables <> ''`)
+	if err != nil {
+		return result
+	}
+	defer rows.Close()
+	groups := map[string][]string{}
+	for rows.Next() {
+		var word, signature string
+		if rows.Scan(&word, &signature) == nil {
+			word = normalizeWord(word)
+			if word != "" {
+				groups[signature] = appendUnique(groups[signature], word)
+			}
+		}
+	}
+	for _, words := range groups {
+		for _, word := range words {
+			for _, other := range words {
+				if other != word && len(result[word]) < 20 {
+					result[word] = appendUnique(result[word], other)
+				}
+			}
+		}
+	}
+	return result
 }
 
 func vocabularyWeight(candidate model.Candidate, histogram map[string]float64, bias float64) float64 {

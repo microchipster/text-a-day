@@ -10,6 +10,7 @@ COPY internal/. internal/.
 COPY fixtures/. fixtures/.
 COPY data/quote_of_the_day.csv data/quote_of_the_day.csv
 COPY data/quote_of_the_day.txt data/quote_of_the_day.txt
+COPY data/dictionary.db data/dictionary.db
 
 RUN chmod +x ./build-go.sh ./docker-run.sh && ./build-go.sh
 
@@ -27,6 +28,7 @@ COPY --from=go-builder /build/docker-run.sh /docker-run.sh
 COPY --from=go-builder /build/fixtures /opt/textaday/fixtures
 COPY --from=go-builder /build/data/quote_of_the_day.csv /opt/textaday/quote_of_the_day.csv
 COPY --from=go-builder /build/data/quote_of_the_day.txt /opt/textaday/quote_of_the_day.txt
+COPY --from=go-builder /build/data/dictionary.db /opt/textaday/dictionary.db
 VOLUME /data
 
 CMD ["/docker-run.sh"]

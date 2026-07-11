@@ -129,7 +129,7 @@ func (h *Handler) help() string {
 		"feedback <stream-id> <item-id> <score> <note...> - record feedback",
 		"feedbacks <stream-id> [limit] - show recent feedback",
 		"create public <id> <name...> - create a public stream shell",
-		"create private <id> <name...> - create a private stream shell",
+		"create private <id> <name...> [--force] - create a private stream shell",
 		"deploy <id> - enable and deploy a configured stream",
 		"undeploy <id> - remove a stream from config and state",
 		"uninstall - clean up rooms and remove all config/state",
@@ -191,13 +191,28 @@ func (h *Handler) streams() string {
 
 func (h *Handler) create(ctx context.Context, args []string, now time.Time) (string, error) {
 	if len(args) < 3 {
-		return "usage: create <public|private> <id> <name...>", nil
+		return "usage: create <public|private> <id> <name...> [--force]", nil
 	}
 	kind := strings.ToLower(args[0])
 	streamID := args[1]
-	name := strings.Join(args[2:], " ")
+	force := false
+	nameArgs := make([]string, 0, len(args)-2)
+	for _, arg := range args[2:] {
+		if arg == "--force" {
+			force = true
+			continue
+		}
+		nameArgs = append(nameArgs, arg)
+	}
+	name := strings.Join(nameArgs, " ")
 	if streamID == "" || name == "" {
 		return "stream id and name are required", nil
+	}
+	if kind != string(model.StreamKindPublic) && kind != string(model.StreamKindPrivate) {
+		return "stream kind must be public or private", nil
+	}
+	if kind == string(model.StreamKindPrivate) && !force && h.hasCorrespondingPublicStream(streamID) {
+		return "a corresponding public stream exists; retry with --force to create a duplicate private room", nil
 	}
 	stream := model.StreamSpec{ID: streamID, Name: name, Kind: model.StreamKind(kind), Room: model.RoomSpec{Name: name, Kind: kind}, Schedule: model.ScheduleSpec{DailyAt: "09:00", Timezone: "UTC"}, Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128}, CreatedAt: now, UpdatedAt: now}
 	stream.Enabled = model.BoolPtr(true)
@@ -212,6 +227,18 @@ func (h *Handler) create(ctx context.Context, args []string, now time.Time) (str
 		return "set room: " + err.Error(), nil
 	}
 	return fmt.Sprintf("created %s stream %s room=%s", kind, streamID, roomID), nil
+}
+
+func (h *Handler) hasCorrespondingPublicStream(streamID string) bool {
+	for _, stream := range h.cp.Streams() {
+		if stream.Kind != model.StreamKindPublic || stream.Room.RoomID == "" {
+			continue
+		}
+		if stream.ID == streamID || stream.ID+"-private" == streamID {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) attachSource(ctx context.Context, args []string, now time.Time) (string, error) {

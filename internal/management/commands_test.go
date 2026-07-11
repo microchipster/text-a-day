@@ -90,6 +90,17 @@ func TestHandleSchedule(t *testing.T) {
 	}
 }
 
+func TestPrivateCreateRequiresForceWhenPublicRoomExists(t *testing.T) {
+	h := New(fakeControlPlane{streams: []model.StreamSpec{{ID: "word-of-the-day", Kind: model.StreamKindPublic, Room: model.RoomSpec{RoomID: "!public:example.com"}}}})
+	output, err := h.Handle(context.Background(), "create private word-of-the-day-private Private Word Room", time.Now())
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if output != "a corresponding public stream exists; retry with --force to create a duplicate private room" {
+		t.Fatalf("unexpected output: %q", output)
+	}
+}
+
 func TestHandleUndeploy(t *testing.T) {
 	h := New(fakeControlPlane{streams: []model.StreamSpec{{ID: "book"}}})
 	output, err := h.Handle(context.Background(), "undeploy book", time.Now())
