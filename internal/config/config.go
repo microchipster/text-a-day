@@ -63,7 +63,7 @@ func Default() Config {
 				Enabled:   model.BoolPtr(true),
 				Room:      model.RoomSpec{Name: "Word of the Day", Topic: "Daily vocab word, meaning, and sentence", Kind: string(model.StreamKindPublic)},
 				Schedule:  model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join(fixtures, "vocab.csv"), KnownWordsPath: filepath.Join(fixtures, "known_words.txt"), ExcludedPath: filepath.Join(fixtures, "known_words.txt"), WeightBias: 1.0},
+				Source:    model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join(fixtures, "vocab.csv"), KnownWordsPath: filepath.Join(fixtures, "known_words.txt"), ExcludedPath: filepath.Join(fixtures, "known_words.txt"), DictionaryPath: filepath.Join("data", "dictionary.db"), RhymePath: filepath.Join("data", "dictionary.db"), WeightBias: 1.0},
 				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
 			},
 		},

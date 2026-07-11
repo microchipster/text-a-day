@@ -15,6 +15,7 @@ import (
 
 type State struct {
 	Rooms      map[string]model.RoomState   `json:"rooms"`
+	DMRooms    map[string]model.DMRoomState `json:"dm_rooms"`
 	Streams    map[string]model.StreamState `json:"streams"`
 	Specs      map[string]model.StreamSpec  `json:"specs"`
 	Selections []model.SelectionRecord      `json:"selections"`
@@ -38,6 +39,7 @@ func Open(path string) (*Store, error) {
 func emptyState() State {
 	return State{
 		Rooms:   map[string]model.RoomState{},
+		DMRooms: map[string]model.DMRoomState{},
 		Streams: map[string]model.StreamState{},
 		Specs:   map[string]model.StreamSpec{},
 	}
@@ -63,6 +65,9 @@ func (s *Store) load() error {
 	if s.state.Rooms == nil {
 		s.state.Rooms = map[string]model.RoomState{}
 	}
+	if s.state.DMRooms == nil {
+		s.state.DMRooms = map[string]model.DMRoomState{}
+	}
 	if s.state.Streams == nil {
 		s.state.Streams = map[string]model.StreamState{}
 	}
@@ -76,6 +81,36 @@ func (s *Store) load() error {
 		s.state.Feedback = []model.FeedbackRecord{}
 	}
 	return nil
+}
+
+func (s *Store) SetDMRoom(room model.DMRoomState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if room.UserID == "" || room.RoomID == "" {
+		return fmt.Errorf("user id and room id are required")
+	}
+	if room.UpdatedAt.IsZero() {
+		room.UpdatedAt = time.Now().UTC()
+	}
+	s.state.DMRooms[room.UserID] = room
+	return s.persist()
+}
+
+func (s *Store) DMRoom(userID string) (model.DMRoomState, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	room, ok := s.state.DMRooms[userID]
+	return room, ok
+}
+
+func (s *Store) DMRooms() map[string]model.DMRoomState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rooms := make(map[string]model.DMRoomState, len(s.state.DMRooms))
+	for userID, room := range s.state.DMRooms {
+		rooms[userID] = room
+	}
+	return rooms
 }
 
 func (s *Store) persist() error {

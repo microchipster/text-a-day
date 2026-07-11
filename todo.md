@@ -4,7 +4,7 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 
 ## Must have
 
-- [ ] scrape text a day + ai summary for text a day
+- [x] scrape text a day + ai summary for text a day
 - [ ] quote of the day, use AI to decide if it's bad and should be skipped
 - [x] quote of the day should read from a csv corpus file
 - [x] define how the quote corpus is supplied if it is too large to commit to the repo, either by server-side placement or by a fetchable source
@@ -22,7 +22,7 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 - [x] if a stream runs out of fresh content or fetches fail, fall back to an older item at random and include a warning with context about the failure
 - [x] let users upload or point the bot at a word histogram in csv or json so word-of-the-day can bias toward unfamiliar words
 - [ ] let a private DM upload histogram apply only to that user
-- [ ] let each user converse with the bot in a DM
+- [x] let each user converse with the bot in a DM
 - [ ] let users discover and join the public space and public rooms by default
 - [x] do not create private rooms by default
 - [x] keep private room creation behind an explicit management-room command only

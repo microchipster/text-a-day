@@ -25,6 +25,7 @@ type ControlPlane interface {
 	EnsureRoom(ctx context.Context, spec model.StreamSpec) (string, error)
 	SetRoom(ctx context.Context, streamID, roomID, spaceID string) error
 	InviteUser(ctx context.Context, streamID, userID string) error
+	UserInRoom(ctx context.Context, roomID, userID string) (bool, error)
 	RecordFeedback(ctx context.Context, rec model.FeedbackRecord) error
 }
 
@@ -196,10 +197,17 @@ func (h *Handler) create(ctx context.Context, args []string, now time.Time) (str
 	kind := strings.ToLower(args[0])
 	streamID := args[1]
 	force := false
+	userID := ""
 	nameArgs := make([]string, 0, len(args)-2)
-	for _, arg := range args[2:] {
+	for i := 2; i < len(args); i++ {
+		arg := args[i]
 		if arg == "--force" {
 			force = true
+			continue
+		}
+		if arg == "--user" && i+1 < len(args) {
+			userID = args[i+1]
+			i++
 			continue
 		}
 		nameArgs = append(nameArgs, arg)
@@ -211,8 +219,17 @@ func (h *Handler) create(ctx context.Context, args []string, now time.Time) (str
 	if kind != string(model.StreamKindPublic) && kind != string(model.StreamKindPrivate) {
 		return "stream kind must be public or private", nil
 	}
-	if kind == string(model.StreamKindPrivate) && !force && h.hasCorrespondingPublicStream(streamID) {
-		return "a corresponding public stream exists; retry with --force to create a duplicate private room", nil
+	if kind == string(model.StreamKindPrivate) && !force {
+		duplicate, err := h.hasCorrespondingPublicRoom(ctx, streamID, userID)
+		if err != nil {
+			return "check public room membership: " + err.Error(), nil
+		}
+		if duplicate {
+			if userID == "" {
+				return "a corresponding public stream exists; retry with --force to create a duplicate private room", nil
+			}
+			return "a corresponding public room already includes this user; retry with --force to create a duplicate private room", nil
+		}
 	}
 	stream := model.StreamSpec{ID: streamID, Name: name, Kind: model.StreamKind(kind), Room: model.RoomSpec{Name: name, Kind: kind}, Schedule: model.ScheduleSpec{DailyAt: "09:00", Timezone: "UTC"}, Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128}, CreatedAt: now, UpdatedAt: now}
 	stream.Enabled = model.BoolPtr(true)
@@ -229,16 +246,19 @@ func (h *Handler) create(ctx context.Context, args []string, now time.Time) (str
 	return fmt.Sprintf("created %s stream %s room=%s", kind, streamID, roomID), nil
 }
 
-func (h *Handler) hasCorrespondingPublicStream(streamID string) bool {
+func (h *Handler) hasCorrespondingPublicRoom(ctx context.Context, streamID, userID string) (bool, error) {
 	for _, stream := range h.cp.Streams() {
 		if stream.Kind != model.StreamKindPublic || stream.Room.RoomID == "" {
 			continue
 		}
 		if stream.ID == streamID || stream.ID+"-private" == streamID {
-			return true
+			if userID == "" {
+				return true, nil
+			}
+			return h.cp.UserInRoom(ctx, stream.Room.RoomID, userID)
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (h *Handler) attachSource(ctx context.Context, args []string, now time.Time) (string, error) {

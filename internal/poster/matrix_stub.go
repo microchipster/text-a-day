@@ -36,10 +36,23 @@ func (p *MatrixPoster) LeaveRoom(context.Context, string) error {
 func (p *MatrixPoster) InviteUser(context.Context, string, string) error {
 	return fmt.Errorf("matrix support not built in")
 }
+func (p *MatrixPoster) InviteUserToSpace(context.Context, string, string) error {
+	return fmt.Errorf("matrix support not built in")
+}
+func (p *MatrixPoster) UserInRoom(context.Context, string, string) (bool, error) {
+	return false, fmt.Errorf("matrix support not built in")
+}
+func (p *MatrixPoster) EnsureDMRoom(context.Context, string) (string, error) {
+	return "", fmt.Errorf("matrix support not built in")
+}
+
+func (p *MatrixPoster) RegisterDMRoom(string, string)         {}
+func (p *MatrixPoster) SetDMRoomHandler(func(string, string)) {}
 func (p *MatrixPoster) Post(context.Context, model.Post) error {
 	return fmt.Errorf("matrix support not built in")
 }
 func (p *MatrixPoster) PostMessages(context.Context, string, []string) error {
 	return fmt.Errorf("matrix support not built in")
 }
-func (p *MatrixPoster) SetCommandHandler(func(context.Context, string) (string, error)) {}
+func (p *MatrixPoster) SetCommandHandler(func(context.Context, string) (string, error))           {}
+func (p *MatrixPoster) SetDMCommandHandler(func(context.Context, string, string) (string, error)) {}

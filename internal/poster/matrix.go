@@ -38,12 +38,15 @@ type MatrixPoster struct {
 	logger         *log.Logger
 	managementRoom string
 	commandHandler func(context.Context, string) (string, error)
+	dmHandler      func(context.Context, string, string) (string, error)
+	dmRoomHandler  func(string, string)
 
 	mu          sync.Mutex
 	roomNames   map[id.RoomID]string
 	roomAliases map[id.RoomID]string
 	spaceIDs    map[string]string
 	roomIDs     map[string]string
+	dmUsers     map[id.RoomID]string
 
 	startOnce sync.Once
 	stopOnce  sync.Once
@@ -143,6 +146,7 @@ func NewMatrixPoster(ctx context.Context, homeserver, accessToken, userID, pickl
 		roomAliases:    map[id.RoomID]string{},
 		spaceIDs:       map[string]string{},
 		roomIDs:        map[string]string{},
+		dmUsers:        map[id.RoomID]string{},
 	}
 
 	return poster, nil
@@ -327,6 +331,70 @@ func (p *MatrixPoster) InviteUser(ctx context.Context, roomID, userID string) er
 	return err
 }
 
+func (p *MatrixPoster) InviteUserToSpace(ctx context.Context, spaceID, userID string) error {
+	if spaceID == "" || userID == "" {
+		return fmt.Errorf("space and user ids are required")
+	}
+	_, err := p.client.InviteUser(ctx, id.RoomID(spaceID), &mautrix.ReqInviteUser{UserID: id.UserID(userID)})
+	return err
+}
+
+func (p *MatrixPoster) UserInRoom(ctx context.Context, roomID, userID string) (bool, error) {
+	if roomID == "" || userID == "" {
+		return false, fmt.Errorf("room and user ids are required")
+	}
+	members, err := p.client.JoinedMembers(ctx, id.RoomID(roomID))
+	if err != nil {
+		return false, err
+	}
+	_, ok := members.Joined[id.UserID(userID)]
+	return ok, nil
+}
+
+func (p *MatrixPoster) EnsureDMRoom(ctx context.Context, userID string) (string, error) {
+	if userID == "" {
+		return "", fmt.Errorf("user id is required")
+	}
+	room, err := p.client.CreateRoom(ctx, &mautrix.ReqCreateRoom{
+		Name:       "Text-a-day with " + userID,
+		Preset:     "private_chat",
+		Visibility: "private",
+		Invite:     []id.UserID{id.UserID(userID)},
+		IsDirect:   true,
+		InitialState: []*event.Event{{
+			Type:     event.StateEncryption,
+			StateKey: stringPtr(""),
+			Content:  event.Content{Parsed: &event.EncryptionEventContent{Algorithm: id.AlgorithmMegolmV1}},
+		}},
+	})
+	if err != nil {
+		return "", err
+	}
+	roomID := room.RoomID.String()
+	p.mu.Lock()
+	p.dmUsers[room.RoomID] = userID
+	if p.dmRoomHandler != nil {
+		p.dmRoomHandler(string(room.RoomID), userID)
+	}
+	p.mu.Unlock()
+	return roomID, nil
+}
+
+func (p *MatrixPoster) RegisterDMRoom(roomID, userID string) {
+	if roomID == "" || userID == "" {
+		return
+	}
+	p.mu.Lock()
+	p.dmUsers[id.RoomID(roomID)] = userID
+	p.mu.Unlock()
+}
+
+func (p *MatrixPoster) SetDMRoomHandler(handler func(string, string)) {
+	p.mu.Lock()
+	p.dmRoomHandler = handler
+	p.mu.Unlock()
+}
+
 func (p *MatrixPoster) Post(ctx context.Context, post model.Post) error {
 	body := strings.TrimSpace(post.Body)
 	if body == "" {
@@ -356,6 +424,12 @@ func (p *MatrixPoster) SetCommandHandler(handler func(context.Context, string) (
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.commandHandler = handler
+}
+
+func (p *MatrixPoster) SetDMCommandHandler(handler func(context.Context, string, string) (string, error)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dmHandler = handler
 }
 
 func (p *MatrixPoster) handleRoomNameEvent(ctx context.Context, evt *event.Event) {
@@ -394,20 +468,28 @@ func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event)
 	if !ok || content == nil {
 		return
 	}
-	if !p.matchesManagementRoom(evt.RoomID) {
-		return
-	}
 	body := strings.TrimSpace(content.Body)
 	if body == "" {
 		return
 	}
 	p.mu.Lock()
 	handler := p.commandHandler
+	dmHandler := p.dmHandler
+	dmUser, isDM := p.dmUsers[evt.RoomID]
 	p.mu.Unlock()
-	if handler == nil {
+	if p.matchesManagementRoom(evt.RoomID) && handler != nil {
+		output, err := handler(ctx, body)
+		p.sendCommandReply(ctx, evt.RoomID, output, err)
 		return
 	}
-	output, err := handler(ctx, body)
+	if !isDM || dmHandler == nil {
+		return
+	}
+	output, err := dmHandler(ctx, dmUser, body)
+	p.sendCommandReply(ctx, evt.RoomID, output, err)
+}
+
+func (p *MatrixPoster) sendCommandReply(ctx context.Context, roomID id.RoomID, output string, err error) {
 	if err != nil {
 		output = err.Error()
 	}
@@ -415,7 +497,7 @@ func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event)
 	if output == "" {
 		return
 	}
-	if _, err := p.client.SendText(ctx, evt.RoomID, output); err != nil {
+	if _, err := p.client.SendText(ctx, roomID, output); err != nil {
 		p.logger.Printf("matrix command reply failed: %v", err)
 	}
 }

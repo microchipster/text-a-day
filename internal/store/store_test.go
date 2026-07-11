@@ -63,6 +63,26 @@ func TestStoreTracksContentFingerprints(t *testing.T) {
 	}
 }
 
+func TestStorePersistsDMRooms(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDMRoom(model.DMRoomState{UserID: "@alice:example.com", RoomID: "!dm:example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room, ok := st.DMRoom("@alice:example.com")
+	if !ok || room.RoomID != "!dm:example.com" {
+		t.Fatalf("dm room = %#v, ok=%v", room, ok)
+	}
+}
+
 func TestStoreReturnsLastShownItemForFallback(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {

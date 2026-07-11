@@ -28,3 +28,16 @@ func TestSaveLoadPreservesPinnedRoomID(t *testing.T) {
 		t.Fatalf("unexpected kind: %s", loaded.Streams[0].Kind)
 	}
 }
+
+func TestDefaultWordStreamUsesOfflineDictionary(t *testing.T) {
+	cfg := Default()
+	for _, stream := range cfg.Streams {
+		if stream.ID == "word-of-the-day" {
+			if stream.Source.DictionaryPath != filepath.Join("data", "dictionary.db") || stream.Source.RhymePath != stream.Source.DictionaryPath {
+				t.Fatalf("word stream is not wired to the offline dictionary: %+v", stream.Source)
+			}
+			return
+		}
+	}
+	t.Fatal("default word stream missing")
+}

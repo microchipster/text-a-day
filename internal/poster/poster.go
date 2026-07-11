@@ -15,6 +15,13 @@ type RoomManager interface {
 	RemoveRoomFromSpace(ctx context.Context, spaceID, roomID string) error
 	LeaveRoom(ctx context.Context, roomID string) error
 	InviteUser(ctx context.Context, roomID, userID string) error
+	InviteUserToSpace(ctx context.Context, spaceID, userID string) error
+	UserInRoom(ctx context.Context, roomID, userID string) (bool, error)
+	EnsureDMRoom(ctx context.Context, userID string) (string, error)
+}
+
+type DMRoomRegistry interface {
+	RegisterDMRoom(roomID, userID string)
 }
 
 type Poster interface {
@@ -67,6 +74,14 @@ func (p *MemoryPoster) AddRoomToSpace(context.Context, string, string) error    
 func (p *MemoryPoster) RemoveRoomFromSpace(context.Context, string, string) error { return nil }
 func (p *MemoryPoster) LeaveRoom(context.Context, string) error                   { return nil }
 func (p *MemoryPoster) InviteUser(context.Context, string, string) error          { return nil }
+func (p *MemoryPoster) InviteUserToSpace(context.Context, string, string) error   { return nil }
+func (p *MemoryPoster) UserInRoom(context.Context, string, string) (bool, error)  { return false, nil }
+func (p *MemoryPoster) EnsureDMRoom(_ context.Context, userID string) (string, error) {
+	if userID == "" {
+		return "", fmt.Errorf("user id is required")
+	}
+	return "dm:" + userID, nil
+}
 
 func (p *MemoryPoster) Post(_ context.Context, post model.Post) error {
 	p.mu.Lock()

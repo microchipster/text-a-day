@@ -173,6 +173,13 @@ type RoomState struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+type DMRoomState struct {
+	UserID    string    `json:"user_id"`
+	RoomID    string    `json:"room_id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 type StreamState struct {
 	StreamID   string            `json:"stream_id"`
 	RoomID     string            `json:"room_id"`

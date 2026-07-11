@@ -97,6 +97,21 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 	}); ok {
 		matrixPoster.SetCommandHandler(svc.FormatCommand)
 	}
+	if matrixPoster, ok := svc.poster.(interface {
+		SetDMCommandHandler(func(context.Context, string, string) (string, error))
+	}); ok {
+		matrixPoster.SetDMCommandHandler(svc.FormatDMCommand)
+	}
+	if matrixPoster, ok := svc.poster.(interface{ SetDMRoomHandler(func(string, string)) }); ok {
+		matrixPoster.SetDMRoomHandler(func(roomID, userID string) {
+			_ = svc.store.SetDMRoom(model.DMRoomState{RoomID: roomID, UserID: userID, CreatedAt: time.Now().UTC()})
+		})
+	}
+	if registry, ok := svc.poster.(poster.DMRoomRegistry); ok {
+		for userID, room := range svc.store.DMRooms() {
+			registry.RegisterDMRoom(room.RoomID, userID)
+		}
+	}
 	if starter, ok := svc.poster.(interface{ Start(context.Context) error }); ok {
 		if err := starter.Start(ctx); err != nil {
 			return nil, err
@@ -532,6 +547,10 @@ func (s *Service) InviteUser(ctx context.Context, streamID, userID string) error
 	return s.poster.InviteUser(ctx, room.RoomID, userID)
 }
 
+func (s *Service) UserInRoom(ctx context.Context, roomID, userID string) (bool, error) {
+	return s.poster.UserInRoom(ctx, roomID, userID)
+}
+
 func (s *Service) DeployStream(ctx context.Context, streamID string) error {
 	spec, ok := s.ConfiguredStream(streamID)
 	if !ok {
@@ -789,5 +808,12 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 }
 
 func (s *Service) FormatCommand(ctx context.Context, input string) (string, error) {
+	return s.manager.Handle(ctx, input, time.Now().UTC())
+}
+
+func (s *Service) FormatDMCommand(ctx context.Context, userID, input string) (string, error) {
+	if userID == "" {
+		return "user id is required", nil
+	}
 	return s.manager.Handle(ctx, input, time.Now().UTC())
 }

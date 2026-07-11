@@ -40,6 +40,7 @@ func (f fakeControlPlane) EnsureRoom(context.Context, model.StreamSpec) (string,
 }
 func (f fakeControlPlane) SetRoom(context.Context, string, string, string) error      { return nil }
 func (f fakeControlPlane) InviteUser(context.Context, string, string) error           { return nil }
+func (f fakeControlPlane) UserInRoom(context.Context, string, string) (bool, error)   { return true, nil }
 func (f fakeControlPlane) RecordFeedback(context.Context, model.FeedbackRecord) error { return nil }
 
 func TestHandleHelp(t *testing.T) {
