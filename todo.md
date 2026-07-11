@@ -26,8 +26,8 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 - [ ] let users discover and join the public space and public rooms by default
 - [x] do not create private rooms by default
 - [x] keep private room creation behind an explicit management-room command only
-- [ ] when a user is already in the corresponding public room, nudge them and require a forcing argument before creating a duplicate private space
-- [ ] let the user choose whether a new private room should mirror the public stream or start a custom stream of their own
+- [x] when a user is already in the corresponding public room, nudge them and require a forcing argument before creating a duplicate private space
+- [x] let the user choose whether a new private room should mirror the public stream or start a custom stream of their own
 - [ ] add a custom bulk-upload flow for user-provided daily-item sets so the bot can ingest them and spawn a room from them
 - [ ] support image-bearing assets for those custom streams through a server path or an http asset url in `vars.yml`
 

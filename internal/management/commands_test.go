@@ -41,7 +41,18 @@ func (f fakeControlPlane) EnsureRoom(context.Context, model.StreamSpec) (string,
 func (f fakeControlPlane) SetRoom(context.Context, string, string, string) error      { return nil }
 func (f fakeControlPlane) InviteUser(context.Context, string, string) error           { return nil }
 func (f fakeControlPlane) UserInRoom(context.Context, string, string) (bool, error)   { return true, nil }
+func (f fakeControlPlane) InviteUserToSpace(context.Context, string, string) error    { return nil }
 func (f fakeControlPlane) RecordFeedback(context.Context, model.FeedbackRecord) error { return nil }
+
+type mirrorControlPlane struct {
+	fakeControlPlane
+	registered []model.StreamSpec
+}
+
+func (f *mirrorControlPlane) RegisterStream(_ context.Context, spec model.StreamSpec) error {
+	f.registered = append(f.registered, spec)
+	return nil
+}
 
 func TestHandleHelp(t *testing.T) {
 	h := New(fakeControlPlane{})
@@ -73,6 +84,24 @@ func TestHandleAgain(t *testing.T) {
 	}
 	if output != "ran" {
 		t.Fatalf("unexpected output: %q", output)
+	}
+}
+
+func TestHandleJoinInvitesPublicRoomAndSpace(t *testing.T) {
+	fake := fakeControlPlane{streams: []model.StreamSpec{{ID: "quote-of-the-day", Kind: model.StreamKindPublic, Room: model.RoomSpec{SpaceID: "!space:example.com"}}}}
+	h := New(fake)
+	got, err := h.Handle(context.Background(), "join quote-of-the-day @alice:example.com", time.Now())
+	if err != nil || got != "invited @alice:example.com to quote-of-the-day" {
+		t.Fatalf("got %q, err=%v", got, err)
+	}
+}
+
+func TestCreatePrivateMirrorCopiesPublicRules(t *testing.T) {
+	fake := &mirrorControlPlane{fakeControlPlane: fakeControlPlane{streams: []model.StreamSpec{{ID: "public", Kind: model.StreamKindPublic, Source: model.SourceSpec{Kind: "quote_text", Path: "quotes.csv"}, Schedule: model.ScheduleSpec{DailyAt: "10:00", Timezone: "UTC"}}}}}
+	h := New(fake)
+	_, err := h.Handle(context.Background(), "create private private Private --force --mirror public", time.Now())
+	if err != nil || len(fake.registered) != 1 || fake.registered[0].Source.Path != "quotes.csv" || fake.registered[0].Schedule.DailyAt != "10:00" {
+		t.Fatalf("registered=%#v err=%v", fake.registered, err)
 	}
 }
 

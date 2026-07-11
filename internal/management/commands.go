@@ -25,6 +25,7 @@ type ControlPlane interface {
 	EnsureRoom(ctx context.Context, spec model.StreamSpec) (string, error)
 	SetRoom(ctx context.Context, streamID, roomID, spaceID string) error
 	InviteUser(ctx context.Context, streamID, userID string) error
+	InviteUserToSpace(ctx context.Context, spaceID, userID string) error
 	UserInRoom(ctx context.Context, roomID, userID string) (bool, error)
 	RecordFeedback(ctx context.Context, rec model.FeedbackRecord) error
 }
@@ -101,6 +102,8 @@ func (h *Handler) Handle(ctx context.Context, input string, now time.Time) (stri
 		return h.attachSource(ctx, fields[1:], now)
 	case "invite":
 		return h.invite(ctx, fields[1:], now)
+	case "join":
+		return h.join(ctx, fields[1:])
 	case "deploy":
 		if len(fields) < 2 {
 			return "usage: deploy <stream-id>", nil
@@ -130,11 +133,12 @@ func (h *Handler) help() string {
 		"feedback <stream-id> <item-id> <score> <note...> - record feedback",
 		"feedbacks <stream-id> [limit] - show recent feedback",
 		"create public <id> <name...> - create a public stream shell",
-		"create private <id> <name...> [--force] - create a private stream shell",
+		"create private <id> <name...> [--force] [--mirror <public-id>] - create a private stream",
 		"deploy <id> - enable and deploy a configured stream",
 		"undeploy <id> - remove a stream from config and state",
 		"uninstall - clean up rooms and remove all config/state",
 		"invite <id> <user-id> - invite a user to a stream room",
+		"join <id> <user-id> - invite a user to a public stream and its shared space",
 		"source <id> <kind> <path> - attach or replace a source for a stream",
 	}, "\n")
 }
@@ -198,6 +202,7 @@ func (h *Handler) create(ctx context.Context, args []string, now time.Time) (str
 	streamID := args[1]
 	force := false
 	userID := ""
+	mirrorID := ""
 	nameArgs := make([]string, 0, len(args)-2)
 	for i := 2; i < len(args); i++ {
 		arg := args[i]
@@ -207,6 +212,11 @@ func (h *Handler) create(ctx context.Context, args []string, now time.Time) (str
 		}
 		if arg == "--user" && i+1 < len(args) {
 			userID = args[i+1]
+			i++
+			continue
+		}
+		if arg == "--mirror" && i+1 < len(args) {
+			mirrorID = args[i+1]
 			i++
 			continue
 		}
@@ -232,6 +242,18 @@ func (h *Handler) create(ctx context.Context, args []string, now time.Time) (str
 		}
 	}
 	stream := model.StreamSpec{ID: streamID, Name: name, Kind: model.StreamKind(kind), Room: model.RoomSpec{Name: name, Kind: kind}, Schedule: model.ScheduleSpec{DailyAt: "09:00", Timezone: "UTC"}, Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128}, CreatedAt: now, UpdatedAt: now}
+	if mirrorID != "" {
+		if kind != string(model.StreamKindPrivate) {
+			return "--mirror is only valid for private streams", nil
+		}
+		mirrored, ok := h.cp.ConfiguredStream(mirrorID)
+		if !ok || mirrored.Kind != model.StreamKindPublic {
+			return "unknown public stream to mirror", nil
+		}
+		stream.Source = mirrored.Source
+		stream.Schedule = mirrored.Schedule
+		stream.Selection = mirrored.Selection
+	}
 	stream.Enabled = model.BoolPtr(true)
 	if err := h.cp.RegisterStream(ctx, stream); err != nil {
 		return "register stream: " + err.Error(), nil
@@ -307,6 +329,25 @@ func (h *Handler) invite(ctx context.Context, args []string, now time.Time) (str
 	}
 	if err := h.cp.InviteUser(ctx, args[0], args[1]); err != nil {
 		return "invite: " + err.Error(), nil
+	}
+	return fmt.Sprintf("invited %s to %s", args[1], args[0]), nil
+}
+
+func (h *Handler) join(ctx context.Context, args []string) (string, error) {
+	if len(args) < 2 {
+		return "usage: join <stream-id> <user-id>", nil
+	}
+	spec, ok := h.cp.ConfiguredStream(args[0])
+	if !ok || spec.Kind != model.StreamKindPublic {
+		return "unknown public stream", nil
+	}
+	if err := h.cp.InviteUser(ctx, args[0], args[1]); err != nil {
+		return "join room: " + err.Error(), nil
+	}
+	if spec.Room.SpaceID != "" {
+		if err := h.cp.InviteUserToSpace(ctx, spec.Room.SpaceID, args[1]); err != nil {
+			return "join space: " + err.Error(), nil
+		}
 	}
 	return fmt.Sprintf("invited %s to %s", args[1], args[0]), nil
 }

@@ -547,6 +547,10 @@ func (s *Service) InviteUser(ctx context.Context, streamID, userID string) error
 	return s.poster.InviteUser(ctx, room.RoomID, userID)
 }
 
+func (s *Service) InviteUserToSpace(ctx context.Context, spaceID, userID string) error {
+	return s.poster.InviteUserToSpace(ctx, spaceID, userID)
+}
+
 func (s *Service) UserInRoom(ctx context.Context, roomID, userID string) (bool, error) {
 	return s.poster.UserInRoom(ctx, roomID, userID)
 }
