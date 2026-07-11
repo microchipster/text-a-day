@@ -22,6 +22,7 @@ type Config struct {
 	MatrixAccessToken        string             `json:"matrix_access_token"`
 	MatrixUserID             string             `json:"matrix_user_id"`
 	MatrixCryptoPickleKey    string             `json:"matrix_crypto_pickle_key"`
+	MatrixPublicAdminUserIDs []string           `json:"matrix_public_admin_user_ids,omitempty"`
 	TextADayOpenRouterAPIKey string             `json:"text_a_day_openrouter_api_key,omitempty"`
 	TextADayOpenRouterModel  string             `json:"text_a_day_openrouter_model,omitempty"`
 	Streams                  []model.StreamSpec `json:"streams"`

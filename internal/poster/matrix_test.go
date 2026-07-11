@@ -47,11 +47,15 @@ func TestMatrixPosterPostsMessage(t *testing.T) {
 }
 
 func TestMatrixPosterCreatesRoom(t *testing.T) {
+	var gotBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
 			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
 		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/createRoom":
+			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!room"})
 			return
 		default:
@@ -70,6 +74,12 @@ func TestMatrixPosterCreatesRoom(t *testing.T) {
 	}
 	if roomID != "!room" {
 		t.Fatalf("unexpected room id %q", roomID)
+	}
+	if gotBody["visibility"] != "public" {
+		t.Fatalf("unexpected visibility: %v", gotBody["visibility"])
+	}
+	if gotBody["room_alias_name"] != "stream" {
+		t.Fatalf("unexpected alias: %v", gotBody["room_alias_name"])
 	}
 }
 

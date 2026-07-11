@@ -23,7 +23,7 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 - [x] let users upload or point the bot at a word histogram in csv or json so word-of-the-day can bias toward unfamiliar words
 - [ ] let a private DM upload histogram apply only to that user
 - [x] let each user converse with the bot in a DM
-- [ ] let users discover and join the public space and public rooms by default
+- [x] let users discover and join the public space and public rooms by default
 - [x] do not create private rooms by default
 - [x] keep private room creation behind an explicit management-room command only
 - [x] when a user is already in the corresponding public room, nudge them and require a forcing argument before creating a duplicate private space

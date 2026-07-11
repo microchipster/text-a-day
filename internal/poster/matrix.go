@@ -40,6 +40,7 @@ type MatrixPoster struct {
 	commandHandler func(context.Context, string) (string, error)
 	dmHandler      func(context.Context, string, string) (string, error)
 	dmRoomHandler  func(string, string)
+	publicAdmins   []id.UserID
 
 	mu          sync.Mutex
 	roomNames   map[id.RoomID]string
@@ -239,13 +240,7 @@ func (p *MatrixPoster) EnsureSpace(ctx context.Context, name string) (string, er
 		return id, nil
 	}
 	p.mu.Unlock()
-	roomID, err := p.client.CreateRoom(ctx, &mautrix.ReqCreateRoom{
-		Name:            name,
-		Topic:           name,
-		Preset:          "private_chat",
-		Visibility:      "private",
-		CreationContent: map[string]any{"type": "m.space"},
-	})
+	roomID, err := p.client.CreateRoom(ctx, p.publicRoomRequest(name, "m.space", name))
 	if err != nil {
 		return "", err
 	}
@@ -272,26 +267,65 @@ func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (s
 		preset = "public_chat"
 		visibility = "public"
 	}
-	roomID, err := p.client.CreateRoom(ctx, &mautrix.ReqCreateRoom{
-		Name:       spec.Room.Name,
-		Topic:      spec.Room.Topic,
-		Preset:     preset,
-		Visibility: visibility,
+	alias := ""
+	if spec.Kind == model.StreamKindPublic {
+		alias = spec.ID
+	}
+	request := &mautrix.ReqCreateRoom{
+		Name:          spec.Room.Name,
+		Topic:         spec.Room.Topic,
+		Preset:        preset,
+		Visibility:    visibility,
+		RoomAliasName: alias,
 		InitialState: []*event.Event{{
 			Type:      event.StateEncryption,
 			StateKey:  stringPtr(""),
 			Content:   event.Content{Parsed: &event.EncryptionEventContent{Algorithm: id.AlgorithmMegolmV1}},
 			Timestamp: 0,
 		}},
-	})
+	}
+	if spec.Kind == model.StreamKindPublic {
+		request.Visibility = "public"
+		request.Preset = "public_chat"
+		request.PowerLevelOverride = p.publicPowerLevels()
+	}
+	roomID, err := p.client.CreateRoom(ctx, request)
 	if err != nil {
 		return "", err
 	}
 	result := roomID.RoomID.String()
 	p.mu.Lock()
 	p.roomIDs[spec.ID] = result
+	if alias != "" {
+		p.roomAliases[roomID.RoomID] = alias
+	}
 	p.mu.Unlock()
 	return result, nil
+}
+
+func (p *MatrixPoster) SetPublicAdminUserIDs(userIDs []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.publicAdmins = p.publicAdmins[:0]
+	for _, userID := range userIDs {
+		if strings.TrimSpace(userID) != "" {
+			p.publicAdmins = append(p.publicAdmins, id.UserID(userID))
+		}
+	}
+}
+
+func (p *MatrixPoster) publicRoomRequest(name, creationType, alias string) *mautrix.ReqCreateRoom {
+	return &mautrix.ReqCreateRoom{Name: name, Topic: name, Visibility: "public", RoomAliasName: alias, Preset: "public_chat", CreationContent: map[string]any{"type": creationType}, PowerLevelOverride: p.publicPowerLevels()}
+}
+
+func (p *MatrixPoster) publicPowerLevels() *event.PowerLevelsEventContent {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	users := make(map[id.UserID]int, len(p.publicAdmins))
+	for _, userID := range p.publicAdmins {
+		users[userID] = 100
+	}
+	return &event.PowerLevelsEventContent{Users: users}
 }
 
 func (p *MatrixPoster) AddRoomToSpace(ctx context.Context, spaceID, roomID string) error {

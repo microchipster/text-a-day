@@ -102,6 +102,9 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 	}); ok {
 		matrixPoster.SetDMCommandHandler(svc.FormatDMCommand)
 	}
+	if matrixPoster, ok := svc.poster.(interface{ SetPublicAdminUserIDs([]string) }); ok {
+		matrixPoster.SetPublicAdminUserIDs(cfg.MatrixPublicAdminUserIDs)
+	}
 	if matrixPoster, ok := svc.poster.(interface{ SetDMRoomHandler(func(string, string)) }); ok {
 		matrixPoster.SetDMRoomHandler(func(roomID, userID string) {
 			_ = svc.store.SetDMRoom(model.DMRoomState{RoomID: roomID, UserID: userID, CreatedAt: time.Now().UTC()})
