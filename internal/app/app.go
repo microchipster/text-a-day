@@ -216,7 +216,7 @@ func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.T
 	if err != nil {
 		return PreviewResult{}, err
 	}
-	choice, decision, err := s.selector.Pick(now, spec.ID, candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+	choice, decision, err := s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
 	if err != nil {
 		return PreviewResult{}, err
 	}
@@ -244,7 +244,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 		}
 		return s.postFallback(ctx, spec, choice, warning, now)
 	}
-	choice, decision, err := s.selector.Pick(now, spec.ID, candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+	choice, decision, err := s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
 	if err != nil {
 		choice, warning, ok := s.fallbackFromCandidates(now, spec, candidates, err)
 		if !ok {
@@ -276,7 +276,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 }
 
 func (s *Service) fallbackFromCandidates(now time.Time, spec model.StreamSpec, candidates []model.Candidate, cause error) (model.Candidate, string, bool) {
-	choice, _, err := s.selector.Pick(now, spec.ID, candidates, s.store, false, 0)
+	choice, _, err := s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, false, 0)
 	if err != nil {
 		return model.Candidate{}, "", false
 	}
@@ -349,6 +349,16 @@ func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string
 		return "", err
 	}
 	return roomID, nil
+}
+
+func (s *Service) selectionRoomID(spec model.StreamSpec) string {
+	if spec.Room.RoomID != "" {
+		return spec.Room.RoomID
+	}
+	if room, ok := s.store.Room(spec.ID); ok {
+		return room.RoomID
+	}
+	return ""
 }
 
 func (s *Service) RegisterStream(ctx context.Context, spec model.StreamSpec) error {

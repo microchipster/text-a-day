@@ -55,10 +55,10 @@ func TestStoreTracksContentFingerprints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	if got, ok := reopened.SeenFingerprint(fingerprint); !ok || !got.Equal(selectedAt) {
+	if got, ok := reopened.SeenFingerprint("stream", "!room", fingerprint); !ok || !got.Equal(selectedAt) {
 		t.Fatalf("expected seen fingerprint at %v, got %v ok=%v", selectedAt, got, ok)
 	}
-	if reopened.NeverShowFingerprint(fingerprint) {
+	if reopened.NeverShowFingerprint("stream", "!room", fingerprint) {
 		t.Fatal("fingerprint unexpectedly marked never-show")
 	}
 }

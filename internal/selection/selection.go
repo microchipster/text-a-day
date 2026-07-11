@@ -11,11 +11,11 @@ import (
 )
 
 type History interface {
-	SeenAt(streamID, itemID string) (time.Time, bool)
-	SeenFingerprint(contentFingerprint string) (time.Time, bool)
+	SeenAt(streamID, roomID, itemID string) (time.Time, bool)
+	SeenFingerprint(streamID, roomID, contentFingerprint string) (time.Time, bool)
 	NeverShow(itemID string) bool
-	NeverShowFingerprint(contentFingerprint string) bool
-	FeedbackScore(streamID, itemID string) float64
+	NeverShowFingerprint(streamID, roomID, contentFingerprint string) bool
+	FeedbackScore(streamID, roomID, itemID string) float64
 }
 
 type Decision struct {
@@ -39,7 +39,7 @@ func New(seed int64) *Engine {
 	return &Engine{rand: rand.New(rand.NewSource(seed))}
 }
 
-func (e *Engine) Pick(now time.Time, streamID string, candidates []model.Candidate, history History, freshFirst bool, repeatDelay time.Duration) (model.Candidate, Decision, error) {
+func (e *Engine) Pick(now time.Time, streamID, roomID string, candidates []model.Candidate, history History, freshFirst bool, repeatDelay time.Duration) (model.Candidate, Decision, error) {
 	if len(candidates) == 0 {
 		return model.Candidate{}, Decision{}, errors.New("no candidates available")
 	}
@@ -52,15 +52,15 @@ func (e *Engine) Pick(now time.Time, streamID string, candidates []model.Candida
 			continue
 		}
 		fingerprint := candidate.Fingerprint()
-		if history != nil && (history.NeverShow(candidate.ItemID) || (fingerprint != "" && history.NeverShowFingerprint(fingerprint))) {
+		if history != nil && (history.NeverShow(candidate.ItemID) || (fingerprint != "" && history.NeverShowFingerprint(streamID, roomID, fingerprint))) {
 			skipped++
 			continue
 		}
 		seenAt, seen := time.Time{}, false
 		if history != nil {
-			seenAt, seen = history.SeenAt(streamID, candidate.ItemID)
+			seenAt, seen = history.SeenAt(streamID, roomID, candidate.ItemID)
 			if fingerprint != "" {
-				if fingerprintSeenAt, fingerprintSeen := history.SeenFingerprint(fingerprint); fingerprintSeen {
+				if fingerprintSeenAt, fingerprintSeen := history.SeenFingerprint(streamID, roomID, fingerprint); fingerprintSeen {
 					seenAt, seen = fingerprintSeenAt, true
 				}
 			}
@@ -71,7 +71,7 @@ func (e *Engine) Pick(now time.Time, streamID string, candidates []model.Candida
 		}
 		s := candidate.Weight
 		if history != nil {
-			s += history.FeedbackScore(streamID, candidate.ItemID)
+			s += history.FeedbackScore(streamID, roomID, candidate.ItemID)
 		}
 		if s <= 0 {
 			s = 1

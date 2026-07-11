@@ -44,10 +44,10 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 - [x] scheduled daily posts
 - [x] caching and tracking of what was shown
 - [x] prefer fresh content first
-- [ ] support both shared rooms and per-user private rooms
+- [x] support both shared rooms and per-user private rooms
 - [x] create a separate room for each type of daily notification when that makes sense
 - [x] put rooms in a common space where appropriate
-- [ ] preserve a room-specific or user-specific history ledger so each audience can have independent repeat logic
+- [x] preserve a room-specific or user-specific history ledger so each audience can have independent repeat logic
 - [x] vocab word of the day needs to be informed by a large dictionary
 
 ## Nice to have behavior

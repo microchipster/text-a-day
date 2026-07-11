@@ -15,27 +15,27 @@ type fakeHistory struct {
 	scores            map[string]float64
 }
 
-func (f fakeHistory) SeenAt(_, itemID string) (time.Time, bool) {
+func (f fakeHistory) SeenAt(_, _, itemID string) (time.Time, bool) {
 	v, ok := f.seen[itemID]
 	return v, ok
 }
 
-func (f fakeHistory) SeenFingerprint(contentFingerprint string) (time.Time, bool) {
+func (f fakeHistory) SeenFingerprint(_, _, contentFingerprint string) (time.Time, bool) {
 	v, ok := f.seenFingerprints[contentFingerprint]
 	return v, ok
 }
 
 func (f fakeHistory) NeverShow(itemID string) bool { return f.never[itemID] }
 
-func (f fakeHistory) NeverShowFingerprint(contentFingerprint string) bool {
+func (f fakeHistory) NeverShowFingerprint(_, _, contentFingerprint string) bool {
 	return f.neverFingerprints[contentFingerprint]
 }
 
-func (f fakeHistory) FeedbackScore(_, itemID string) float64 { return f.scores[itemID] }
+func (f fakeHistory) FeedbackScore(_, _, itemID string) float64 { return f.scores[itemID] }
 
 func TestPickPrefersFreshCandidates(t *testing.T) {
 	engine := New(1)
-	choice, decision, err := engine.Pick(time.Now(), "stream", []model.Candidate{
+	choice, decision, err := engine.Pick(time.Now(), "stream", "", []model.Candidate{
 		{ItemID: "a", Weight: 1},
 		{ItemID: "b", Weight: 10},
 	}, fakeHistory{seen: map[string]time.Time{"b": time.Now()}}, true, time.Hour)
@@ -49,7 +49,7 @@ func TestPickPrefersFreshCandidates(t *testing.T) {
 
 func TestPickSkipsNeverShow(t *testing.T) {
 	engine := New(1)
-	choice, _, err := engine.Pick(time.Now(), "stream", []model.Candidate{
+	choice, _, err := engine.Pick(time.Now(), "stream", "", []model.Candidate{
 		{ItemID: "a", Weight: 1},
 		{ItemID: "b", Weight: 1},
 	}, fakeHistory{never: map[string]bool{"a": true}}, false, time.Hour)
@@ -64,7 +64,7 @@ func TestPickSkipsNeverShow(t *testing.T) {
 func TestPickSkipsDuplicateContentAcrossItems(t *testing.T) {
 	engine := New(1)
 	dup := model.Candidate{ItemID: "a", Title: "Hello", Body: "World"}
-	choice, _, err := engine.Pick(time.Now(), "stream", []model.Candidate{
+	choice, _, err := engine.Pick(time.Now(), "stream", "", []model.Candidate{
 		dup,
 		{ItemID: "b", Title: "Hello", Body: "World"},
 		{ItemID: "c", Title: "Different", Body: "Content"},

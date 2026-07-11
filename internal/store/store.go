@@ -226,12 +226,19 @@ func (s *Store) RecordSelection(rec model.SelectionRecord) error {
 	return s.persist()
 }
 
-func (s *Store) SeenFingerprint(contentFingerprint string) (time.Time, bool) {
+func historyScope(streamID, roomID string) string {
+	if roomID == "" {
+		return streamID
+	}
+	return streamID + "|" + roomID
+}
+
+func (s *Store) SeenFingerprint(streamID, roomID, contentFingerprint string) (time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := len(s.state.Selections) - 1; i >= 0; i-- {
 		rec := s.state.Selections[i]
-		if rec.ContentFingerprint == contentFingerprint && rec.Status == "shown" {
+		if rec.ContentFingerprint == contentFingerprint && rec.Status == "shown" && historyScope(rec.StreamID, rec.RoomID) == historyScope(streamID, roomID) {
 			seen := rec.ShownAt
 			if seen.IsZero() {
 				seen = rec.SelectedAt
@@ -242,16 +249,44 @@ func (s *Store) SeenFingerprint(contentFingerprint string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func (s *Store) NeverShowFingerprint(contentFingerprint string) bool {
+func (s *Store) NeverShowFingerprint(streamID, roomID, contentFingerprint string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := len(s.state.Selections) - 1; i >= 0; i-- {
 		rec := s.state.Selections[i]
-		if rec.ContentFingerprint == contentFingerprint && rec.Status == "never-show" {
+		if rec.ContentFingerprint == contentFingerprint && rec.Status == "never-show" && historyScope(rec.StreamID, rec.RoomID) == historyScope(streamID, roomID) {
 			return true
 		}
 	}
 	return false
+}
+
+func (s *Store) SeenAt(streamID, roomID, itemID string) (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.state.Selections) - 1; i >= 0; i-- {
+		rec := s.state.Selections[i]
+		if rec.ItemID == itemID && rec.Status == "shown" && historyScope(rec.StreamID, rec.RoomID) == historyScope(streamID, roomID) {
+			seen := rec.ShownAt
+			if seen.IsZero() {
+				seen = rec.SelectedAt
+			}
+			return seen, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func (s *Store) FeedbackScore(streamID, roomID, itemID string) float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var score float64
+	for _, rec := range s.state.Feedback {
+		if rec.ItemID == itemID && historyScope(rec.StreamID, rec.RoomID) == historyScope(streamID, roomID) {
+			score += rec.Score
+		}
+	}
+	return score
 }
 
 func (s *Store) RecordFeedback(rec model.FeedbackRecord) error {
@@ -284,23 +319,6 @@ func (s *Store) MarkNeverShow(itemID, reason string) error {
 	return s.RecordSelection(model.SelectionRecord{ItemID: itemID, Status: "never-show", Reason: reason, SelectedAt: time.Now().UTC(), ShownAt: time.Now().UTC()})
 }
 
-func (s *Store) SeenAt(streamID, itemID string) (time.Time, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var seen time.Time
-	for i := len(s.state.Selections) - 1; i >= 0; i-- {
-		rec := s.state.Selections[i]
-		if rec.StreamID == streamID && rec.ItemID == itemID && rec.Status == "shown" {
-			seen = rec.ShownAt
-			if seen.IsZero() {
-				seen = rec.SelectedAt
-			}
-			return seen, true
-		}
-	}
-	return time.Time{}, false
-}
-
 func (s *Store) NeverShow(itemID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -311,18 +329,6 @@ func (s *Store) NeverShow(itemID string) bool {
 		}
 	}
 	return false
-}
-
-func (s *Store) FeedbackScore(streamID, itemID string) float64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var score float64
-	for _, rec := range s.state.Feedback {
-		if rec.StreamID == streamID && rec.ItemID == itemID {
-			score += rec.Score
-		}
-	}
-	return score
 }
 
 func (s *Store) RecentSelections(streamID string, limit int) []model.SelectionRecord {
