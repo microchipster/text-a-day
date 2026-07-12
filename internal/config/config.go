@@ -13,19 +13,20 @@ import (
 )
 
 type Config struct {
-	DataDir                  string             `json:"data_dir"`
-	Timezone                 string             `json:"timezone"`
-	ManagementRoom           string             `json:"management_room"`
-	SharedSpaceName          string             `json:"shared_space_name"`
-	DefaultDailyTime         string             `json:"default_daily_time"`
-	MatrixHomeserver         string             `json:"matrix_homeserver"`
-	MatrixAccessToken        string             `json:"matrix_access_token"`
-	MatrixUserID             string             `json:"matrix_user_id"`
-	MatrixCryptoPickleKey    string             `json:"matrix_crypto_pickle_key"`
-	MatrixPublicAdminUserIDs []string           `json:"matrix_public_admin_user_ids,omitempty"`
-	TextADayOpenRouterAPIKey string             `json:"text_a_day_openrouter_api_key,omitempty"`
-	TextADayOpenRouterModel  string             `json:"text_a_day_openrouter_model,omitempty"`
-	Streams                  []model.StreamSpec `json:"streams"`
+	DataDir                   string             `json:"data_dir"`
+	Timezone                  string             `json:"timezone"`
+	ManagementRoom            string             `json:"management_room"`
+	SharedSpaceName           string             `json:"shared_space_name"`
+	DefaultDailyTime          string             `json:"default_daily_time"`
+	MatrixHomeserver          string             `json:"matrix_homeserver"`
+	MatrixAccessToken         string             `json:"matrix_access_token"`
+	MatrixUserID              string             `json:"matrix_user_id"`
+	MatrixCryptoPickleKey     string             `json:"matrix_crypto_pickle_key"`
+	MatrixPublicAdminUserIDs  []string           `json:"matrix_public_admin_user_ids,omitempty"`
+	TextADayOpenRouterAPIKey  string             `json:"text_a_day_openrouter_api_key,omitempty"`
+	TextADayOpenRouterModel   string             `json:"text_a_day_openrouter_model,omitempty"`
+	TextADayOpenRouterBaseURL string             `json:"text_a_day_openrouter_base_url,omitempty"`
+	Streams                   []model.StreamSpec `json:"streams"`
 }
 
 func Default() Config {

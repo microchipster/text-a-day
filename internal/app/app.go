@@ -66,8 +66,9 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 		return nil, err
 	}
 	textADay, err := textadayfeed.New(filepath.Join(cfg.DataDir, "text-a-day"), textADayURL(cfg), textadayfeed.Options{
-		OpenRouterAPIKey: cfg.TextADayOpenRouterAPIKey,
-		OpenRouterModel:  cfg.TextADayOpenRouterModel,
+		OpenRouterAPIKey:  cfg.TextADayOpenRouterAPIKey,
+		OpenRouterModel:   cfg.TextADayOpenRouterModel,
+		OpenRouterBaseURL: cfg.TextADayOpenRouterBaseURL,
 	}, nil, logger)
 	if err != nil {
 		return nil, err
