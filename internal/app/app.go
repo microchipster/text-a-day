@@ -445,8 +445,6 @@ func (s *Service) sourceFor(spec model.StreamSpec) (feeds.Source, error) {
 		source = &feeds.HTMLSource{Spec: spec.Source}
 	case "book":
 		source = &feeds.BookSource{Spec: spec.Source}
-	case "anki_csv", "anki", "anki_file":
-		source = &feeds.AnkiSource{Spec: spec.Source}
 	case "json":
 		source = &feeds.JSONSource{Spec: spec.Source}
 	default:

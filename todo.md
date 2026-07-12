@@ -63,10 +63,6 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 
 ## Removed from scope
 
-- [ ] news brief
-- [ ] weather brief
-- [ ] market brief
-- [ ] anki drill
 
 ## Open questions
 

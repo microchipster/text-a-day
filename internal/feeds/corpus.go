@@ -331,14 +331,6 @@ func (c *CorpusSource) recordToCandidate(index int, record []string) model.Candi
 		sentence := field(record, 3)
 		body := strings.TrimSpace(strings.Join([]string{meaning, sentence}, "\n\n"))
 		return model.Candidate{SourceID: c.Spec.Path, ItemID: itemID, Title: word, Body: body, Weight: 1 + c.Spec.WeightBias, Metadata: map[string]string{"word": word, "meaning": meaning, "sentence": sentence}}
-	case "anki_csv", "anki":
-		front := field(record, 0)
-		back := field(record, 1)
-		tags := []string{}
-		if len(record) > 2 && record[2] != "" {
-			tags = strings.FieldsFunc(record[2], func(r rune) bool { return r == ',' || r == ' ' || r == ';' })
-		}
-		return model.Candidate{SourceID: c.Spec.Path, ItemID: itemID, Title: front, Body: back, Weight: 1 + c.Spec.WeightBias, Tags: tags}
 	default:
 		return model.Candidate{SourceID: c.Spec.Path, ItemID: itemID, Title: field(record, 1), Body: strings.Join(record[1:], "\n"), Weight: 1 + c.Spec.WeightBias}
 	}
