@@ -224,6 +224,13 @@ func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.T
 	if err != nil {
 		return PreviewResult{}, err
 	}
+	if s.isWordSource(spec) {
+		if boosted, changed, err := s.boostWordCandidate(ctx, spec, choice); err != nil {
+			s.logger.Printf("word sentence boost unavailable for %s (%s): %v", spec.ID, choice.ItemID, err)
+		} else if changed {
+			choice = boosted
+		}
+	}
 	return PreviewResult{Spec: spec, Candidate: choice, Decision: decision}, nil
 }
 
@@ -293,6 +300,13 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 			return s.postFallback(ctx, spec, choice, warning, now)
 		}
 		selected = true
+	}
+	if selected && s.isWordSource(spec) {
+		if boosted, changed, err := s.boostWordCandidate(ctx, spec, choice); err != nil {
+			s.logger.Printf("word sentence boost unavailable for %s (%s): %v", spec.ID, choice.ItemID, err)
+		} else if changed {
+			choice = boosted
+		}
 	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {

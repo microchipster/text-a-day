@@ -55,7 +55,7 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 - [x] ability to query the cached historical data via a management room or an API endpoint if that is easy enough
 - [x] vocab word of the day should be able to take in a large list of known words to skip
 - [ ] likewise for the wikipedia concepts
-- [ ] sentence to go with word of the day should also be validated with LLM to decide whether it is a good representative sentence
+- [x] sentence to go with word of the day should also be validated with LLM to decide whether it is a good representative sentence
 - [ ] ideally extract sentences from literature or a real source, but fall back to LLM generation if the source does not work well
 - [x] quote of the day should be checked with an LLM to decide whether it is actually a good quote, and if not skip it and mark it as never-show
 - [ ] concept of the day should come with a little puzzle to solve

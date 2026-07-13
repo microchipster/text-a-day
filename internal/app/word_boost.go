@@ -1,0 +1,178 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"textaday/internal/model"
+	"textaday/internal/textadayfeed"
+)
+
+func (s *Service) isWordSource(spec model.StreamSpec) bool {
+	switch normalizeKind(spec.Source.Kind) {
+	case "vocab_csv", "vocab":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec, candidate model.Candidate) (model.Candidate, bool, error) {
+	apiKey := strings.TrimSpace(s.config.TextADayOpenRouterAPIKey)
+	if apiKey == "" {
+		return candidate, false, nil
+	}
+	baseURL := strings.TrimSpace(s.config.TextADayOpenRouterBaseURL)
+	if baseURL == "" {
+		baseURL = textadayfeed.DefaultOpenRouterBaseURL
+	}
+	modelName := strings.TrimSpace(s.config.TextADayOpenRouterModel)
+	if modelName == "" {
+		modelName = textadayfeed.DefaultOpenRouterModel
+	}
+	sentence, err := s.requestWordSentence(ctx, apiKey, baseURL, modelName, wordBoostPrompt(spec, candidate))
+	if err != nil {
+		return candidate, false, err
+	}
+	if sentence == "" {
+		return candidate, false, errors.New("empty word sentence boost")
+	}
+	return applyWordSentenceBoost(candidate, sentence), true, nil
+}
+
+func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, modelName, prompt string) (string, error) {
+	requestBody := openRouterChatCompletionRequest{
+		Model:       modelName,
+		Temperature: 0.6,
+		TopP:        1,
+		MaxTokens:   120,
+		Messages: []openRouterChatMessage{
+			{Role: "system", Content: "You improve vocabulary example sentences. Return JSON only: {\"sentence\":\"...\"}. Keep the sentence faithful, vivid, and natural. If unsure, lightly polish the existing sentence rather than changing the meaning."},
+			{Role: "user", Content: prompt},
+		},
+	}
+	var response openRouterChatCompletionResponse
+	if err := s.openRouterChatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
+		return "", err
+	}
+	if len(response.Choices) == 0 {
+		return "", errors.New("openrouter response did not include choices")
+	}
+	return decodeWordSentence(response.Choices[0].Message.Content)
+}
+
+func decodeWordSentence(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", errors.New("openrouter response was empty")
+	}
+	if strings.HasPrefix(raw, "{") {
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(raw), &payload); err == nil {
+			for _, key := range []string{"sentence", "example", "text", "content", "output"} {
+				if value, ok := payload[key]; ok {
+					if sentence := strings.TrimSpace(fmt.Sprint(value)); sentence != "" {
+						return normalizeWordSentence(sentence), nil
+					}
+				}
+			}
+		}
+	}
+	if idx := strings.IndexByte(raw, '\n'); idx >= 0 {
+		raw = raw[:idx]
+	}
+	raw = strings.TrimSpace(strings.Trim(raw, "`\"“”'"))
+	raw = strings.TrimPrefix(raw, "Sentence:")
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", errors.New("openrouter response was empty")
+	}
+	return normalizeWordSentence(raw), nil
+}
+
+func normalizeWordSentence(sentence string) string {
+	sentence = strings.TrimSpace(sentence)
+	sentence = strings.Trim(sentence, "`\"“”'")
+	if sentence == "" {
+		return ""
+	}
+	if last := sentence[len(sentence)-1]; last != '.' && last != '!' && last != '?' {
+		sentence += "."
+	}
+	return sentence
+}
+
+func applyWordSentenceBoost(candidate model.Candidate, sentence string) model.Candidate {
+	boosted := candidate
+	boosted.Metadata = cloneMetadata(candidate.Metadata)
+	originalSentence := strings.TrimSpace(boosted.Metadata["sentence"])
+	boosted.Metadata["sentence"] = sentence
+	if originalSentence != "" && originalSentence != sentence {
+		boosted.Metadata["sentence_original"] = originalSentence
+	}
+	parts := strings.Split(boosted.Body, "\n\n")
+	meaning := strings.TrimSpace(boosted.Metadata["meaning"])
+	if len(parts) >= 2 {
+		parts[1] = sentence
+		boosted.Body = strings.Join(parts, "\n\n")
+		return boosted
+	}
+	bodyParts := make([]string, 0, 2)
+	if meaning != "" {
+		bodyParts = append(bodyParts, meaning)
+	}
+	bodyParts = append(bodyParts, sentence)
+	boosted.Body = strings.Join(bodyParts, "\n\n")
+	return boosted
+}
+
+func wordBoostPrompt(spec model.StreamSpec, candidate model.Candidate) string {
+	var builder strings.Builder
+	builder.WriteString("Write one vivid example sentence for this vocabulary word.\n")
+	builder.WriteString("Use creative license, but stay faithful to the meaning. Make it memorable, stylish, and natural.\n")
+	builder.WriteString("Return JSON only as {\"sentence\":\"...\"}. Do not add bullets, commentary, or more than one sentence.\n\n")
+	fmt.Fprintf(&builder, "stream: %s\n", spec.ID)
+	fmt.Fprintf(&builder, "word: %s\n", strings.TrimSpace(candidate.Title))
+	if meaning := strings.TrimSpace(candidate.Metadata["meaning"]); meaning != "" {
+		fmt.Fprintf(&builder, "meaning: %s\n", meaning)
+	}
+	if sentence := strings.TrimSpace(candidate.Metadata["sentence"]); sentence != "" {
+		fmt.Fprintf(&builder, "current sentence: %s\n", sentence)
+	}
+	addWordBoostClue(&builder, candidate.Metadata, "definition")
+	addWordBoostClue(&builder, candidate.Metadata, "etymology")
+	addWordBoostClue(&builder, candidate.Metadata, "synonyms")
+	addWordBoostClue(&builder, candidate.Metadata, "antonyms")
+	addWordBoostClue(&builder, candidate.Metadata, "examples")
+	addWordBoostClue(&builder, candidate.Metadata, "translations")
+	addWordBoostClue(&builder, candidate.Metadata, "rhymes")
+	for _, key := range sortedStringKeys(candidate.Metadata) {
+		switch key {
+		case "word", "meaning", "sentence", "definition", "etymology", "synonyms", "antonyms", "examples", "translations", "rhymes", "sentence_original":
+			continue
+		}
+		if value := strings.TrimSpace(candidate.Metadata[key]); value != "" {
+			fmt.Fprintf(&builder, "%s: %s\n", key, value)
+		}
+	}
+	return builder.String()
+}
+
+func addWordBoostClue(builder *strings.Builder, metadata map[string]string, key string) {
+	if value := strings.TrimSpace(metadata[key]); value != "" {
+		fmt.Fprintf(builder, "%s: %s\n", key, value)
+	}
+}
+
+func sortedStringKeys(metadata map[string]string) []string {
+	keys := make([]string, 0, len(metadata))
+	for key := range metadata {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}

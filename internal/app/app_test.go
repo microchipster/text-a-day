@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -228,5 +229,138 @@ func TestRunStreamContinuesWhenQuoteJudgeIsUnavailable(t *testing.T) {
 	}
 	if !strings.Contains(result, "posted quote-of-the-day") {
 		t.Fatalf("unexpected result: %q", result)
+	}
+}
+
+func TestPreviewStreamBoostsWordSentence(t *testing.T) {
+	configPath := t.TempDir() + "/textaday.json"
+	dir := t.TempDir()
+	corpusPath := filepath.Join(dir, "words.csv")
+	dictionaryPath := filepath.Join(dir, "dictionary.json")
+	rhymePath := filepath.Join(dir, "rhymes.json")
+	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,The train carried a hush of strangers.\n"), 0o644); err != nil {
+		t.Fatalf("write corpus: %v", err)
+	}
+	if err := os.WriteFile(dictionaryPath, []byte(`{"sonder":{"definition":"awareness of other minds","etymology":"from modern English","synonyms":["empathy","awareness"],"antonyms":["insularity"],"examples":["The poem captured sonder."],"translations":["French: conscience"]}}`), 0o644); err != nil {
+		t.Fatalf("write dictionary: %v", err)
+	}
+	if err := os.WriteFile(rhymePath, []byte(`{"sonder":["ponder","wander"]}`), 0o644); err != nil {
+		t.Fatalf("write rhymes: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if req.Model != "summary-model" {
+			t.Fatalf("unexpected model %q", req.Model)
+		}
+		if len(req.Messages) < 2 || !strings.Contains(req.Messages[1].Content, "definition: awareness of other minds") || !strings.Contains(req.Messages[1].Content, "rhymes: ponder, wander") {
+			t.Fatalf("prompt did not include enrichment clues: %#v", req.Messages)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"sentence":"Sonder drifted through the station like a secret constellation."}`}}},
+		})
+	}))
+	defer server.Close()
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TextADayOpenRouterAPIKey = "summary-key"
+	cfg.TextADayOpenRouterModel = "summary-model"
+	cfg.TextADayOpenRouterBaseURL = server.URL + "/api/v1"
+	cfg.Streams = []model.StreamSpec{{
+		ID:        "word-of-the-day",
+		Name:      "Word of the Day",
+		Kind:      model.StreamKindPublic,
+		Room:      model.RoomSpec{Name: "Word of the Day"},
+		Schedule:  model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
+		Source:    model.SourceSpec{Kind: "vocab_csv", Path: corpusPath, DictionaryPath: dictionaryPath, RhymePath: rhymePath},
+		Selection: model.SelectionSpec{FreshFirst: true, MaxCandidates: 128},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	service.quoteJudgeClient = server.Client()
+	result, err := service.PreviewStream(context.Background(), "word-of-the-day", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("preview stream: %v", err)
+	}
+	if got := result.Candidate.Metadata["sentence"]; got != "Sonder drifted through the station like a secret constellation." {
+		t.Fatalf("unexpected boosted sentence %q", got)
+	}
+	if got := result.Candidate.Metadata["sentence_original"]; got != "The train carried a hush of strangers." {
+		t.Fatalf("unexpected original sentence %q", got)
+	}
+	if !strings.Contains(result.Candidate.Body, "an awareness of the lives of others") || !strings.Contains(result.Candidate.Body, "Sonder drifted through the station like a secret constellation.") {
+		t.Fatalf("unexpected boosted body: %q", result.Candidate.Body)
+	}
+}
+
+func TestRunStreamKeepsOriginalWordSentenceWhenBoostUnavailable(t *testing.T) {
+	configPath := t.TempDir() + "/textaday.json"
+	dir := t.TempDir()
+	corpusPath := filepath.Join(dir, "words.csv")
+	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,The train carried a hush of strangers.\n"), 0o644); err != nil {
+		t.Fatalf("write corpus: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/chat/completions" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TextADayOpenRouterAPIKey = "summary-key"
+	cfg.TextADayOpenRouterModel = "summary-model"
+	cfg.TextADayOpenRouterBaseURL = server.URL + "/api/v1"
+	cfg.Streams = []model.StreamSpec{{
+		ID:        "word-of-the-day",
+		Name:      "Word of the Day",
+		Kind:      model.StreamKindPublic,
+		Room:      model.RoomSpec{Name: "Word of the Day"},
+		Schedule:  model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
+		Source:    model.SourceSpec{Kind: "vocab_csv", Path: corpusPath},
+		Selection: model.SelectionSpec{FreshFirst: true, MaxCandidates: 128},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	service.quoteJudgeClient = server.Client()
+	memory, ok := service.poster.(*poster.MemoryPoster)
+	if !ok {
+		t.Fatalf("expected memory poster, got %T", service.poster)
+	}
+	if _, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], time.Now().UTC()); err != nil {
+		t.Fatalf("run stream: %v", err)
+	}
+	if len(memory.Posts) != 1 {
+		t.Fatalf("expected 1 post, got %d", len(memory.Posts))
+	}
+	if got := memory.Posts[0].Body; !strings.Contains(got, "an awareness of the lives of others") || !strings.Contains(got, "The train carried a hush of strangers.") {
+		t.Fatalf("expected original word sentence to remain, got %q", got)
+	}
+	if _, ok := memory.Posts[0].Metadata["sentence_original"]; ok {
+		t.Fatalf("did not expect original sentence marker when boost fails")
 	}
 }
