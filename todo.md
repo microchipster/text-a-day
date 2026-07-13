@@ -5,7 +5,7 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 ## Must have
 
 - [x] scrape text a day + ai summary for text a day
-- [ ] quote of the day, use AI to decide if it's bad and should be skipped
+- [x] quote of the day, use AI to decide if it's bad and should be skipped
 - [x] quote of the day should read from a csv corpus file
 - [x] define how the quote corpus is supplied if it is too large to commit to the repo, either by server-side placement or by a fetchable source
 - [ ] word of the day with sentence, ability to track words and decide if it's a good one for the day, bias from news articles, ingest a tome of known materials to skip words
@@ -57,7 +57,7 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 - [ ] likewise for the wikipedia concepts
 - [ ] sentence to go with word of the day should also be validated with LLM to decide whether it is a good representative sentence
 - [ ] ideally extract sentences from literature or a real source, but fall back to LLM generation if the source does not work well
-- [ ] quote of the day should be checked with an LLM to decide whether it is actually a good quote, and if not skip it and mark it as never-show
+- [x] quote of the day should be checked with an LLM to decide whether it is actually a good quote, and if not skip it and mark it as never-show
 - [ ] concept of the day should come with a little puzzle to solve
 - [ ] ability to learn from user emojis, read receipts, and comments
 

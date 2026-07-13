@@ -1,0 +1,218 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"textaday/internal/model"
+	"textaday/internal/textadayfeed"
+)
+
+const (
+	defaultQuoteJudgeModel         = "openai/gpt-5-nano"
+	defaultQuoteJudgeFallbackModel = "openrouter/free"
+)
+
+type openRouterChatCompletionRequest struct {
+	Model       string                  `json:"model"`
+	Messages    []openRouterChatMessage `json:"messages"`
+	Temperature float64                 `json:"temperature,omitempty"`
+	TopP        float64                 `json:"top_p,omitempty"`
+	MaxTokens   int                     `json:"max_tokens,omitempty"`
+}
+
+type openRouterChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type openRouterChatCompletionResponse struct {
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+}
+
+func (s *Service) isQuoteSource(spec model.StreamSpec) bool {
+	switch normalizeKind(spec.Source.Kind) {
+	case "quote_csv", "quote", "quote_text", "quote_plaintext":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) shouldSkipQuoteCandidate(ctx context.Context, spec model.StreamSpec, candidate model.Candidate) (bool, string, bool, error) {
+	apiKey, baseURL, models := s.quoteJudgeSettings()
+	if apiKey == "" {
+		return false, "", false, nil
+	}
+	prompt := quoteJudgePrompt(spec, candidate)
+	var lastErr error
+	for _, modelName := range models {
+		decision, err := s.requestQuoteDecision(ctx, apiKey, baseURL, modelName, prompt)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return !decision.Approve, decision.Reason, true, nil
+	}
+	return false, "", false, lastErr
+}
+
+func (s *Service) quoteJudgeSettings() (string, string, []string) {
+	apiKey := strings.TrimSpace(s.config.QuoteOpenRouterAPIKey)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(s.config.TextADayOpenRouterAPIKey)
+	}
+	baseURL := strings.TrimSpace(s.config.QuoteOpenRouterBaseURL)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(s.config.TextADayOpenRouterBaseURL)
+	}
+	if baseURL == "" {
+		baseURL = textadayfeed.DefaultOpenRouterBaseURL
+	}
+	models := []string{strings.TrimSpace(s.config.QuoteOpenRouterModel)}
+	if models[0] == "" {
+		models[0] = defaultQuoteJudgeModel
+	}
+	fallback := strings.TrimSpace(s.config.QuoteOpenRouterFallback)
+	if fallback == "" {
+		fallback = defaultQuoteJudgeFallbackModel
+	}
+	if fallback != "" && fallback != models[0] {
+		models = append(models, fallback)
+	}
+	return apiKey, baseURL, models
+}
+
+func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, modelName, prompt string) (quoteDecision, error) {
+	requestBody := openRouterChatCompletionRequest{
+		Model:       modelName,
+		Temperature: 0,
+		TopP:        1,
+		MaxTokens:   120,
+		Messages: []openRouterChatMessage{
+			{Role: "system", Content: "You judge whether a quote is suitable for quote of the day. Reply with JSON only: {\"approve\":true|false,\"reason\":\"short reason\"}. If unsure, approve."},
+			{Role: "user", Content: prompt},
+		},
+	}
+	var response openRouterChatCompletionResponse
+	if err := s.openRouterChatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
+		return quoteDecision{}, err
+	}
+	if len(response.Choices) == 0 {
+		return quoteDecision{}, errors.New("openrouter response did not include choices")
+	}
+	return decodeQuoteDecision(response.Choices[0].Message.Content)
+}
+
+func (s *Service) openRouterChatCompletion(ctx context.Context, apiKey, baseURL string, payload any, out any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+apiKey)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("HTTP-Referer", "https://github.com/textaday/textaday")
+	request.Header.Set("X-Title", "textaday")
+	client := s.quoteJudgeClient
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second}
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("openrouter chat completion: %s", response.Status)
+	}
+	return json.NewDecoder(response.Body).Decode(out)
+}
+
+type quoteDecision struct {
+	Approve bool
+	Reason  string
+}
+
+func decodeQuoteDecision(raw string) (quoteDecision, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return quoteDecision{}, errors.New("openrouter response was empty")
+	}
+	if idx := strings.Index(raw, "{"); idx >= 0 {
+		raw = raw[idx:]
+	}
+	if idx := strings.LastIndex(raw, "}"); idx >= 0 {
+		raw = raw[:idx+1]
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return quoteDecision{}, err
+	}
+	decision := quoteDecision{}
+	if value, ok := payload["approve"]; ok {
+		decision.Approve = truthy(value)
+	} else if value, ok := payload["approved"]; ok {
+		decision.Approve = truthy(value)
+	} else if value, ok := payload["reject"]; ok {
+		decision.Approve = !truthy(value)
+	}
+	if value, ok := payload["reason"]; ok {
+		decision.Reason = strings.TrimSpace(fmt.Sprint(value))
+	}
+	if decision.Reason == "" {
+		if value, ok := payload["explanation"]; ok {
+			decision.Reason = strings.TrimSpace(fmt.Sprint(value))
+		}
+	}
+	if !decision.Approve && decision.Reason == "" {
+		decision.Reason = "quote rejected by OpenRouter"
+	}
+	return decision, nil
+}
+
+func truthy(value any) bool {
+	switch v := value.(type) {
+	case bool:
+		return v
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "1", "true", "yes", "y", "approve", "approved", "accept", "accepted":
+			return true
+		case "0", "false", "no", "n", "reject", "rejected", "deny", "denied":
+			return false
+		default:
+			return false
+		}
+	case float64:
+		return v != 0
+	case int:
+		return v != 0
+	default:
+		return false
+	}
+}
+
+func quoteJudgePrompt(spec model.StreamSpec, candidate model.Candidate) string {
+	var builder strings.Builder
+	builder.WriteString("Assess whether this candidate is a good quote of the day.\n")
+	builder.WriteString("Reject obvious filler, nonsense, duplicated boilerplate, or non-quote text. Approve a reasonable quote even if it is brief.\n")
+	builder.WriteString("If you are unsure, approve. Return JSON only.\n\n")
+	fmt.Fprintf(&builder, "stream: %s\n", spec.ID)
+	fmt.Fprintf(&builder, "title: %s\n", strings.TrimSpace(candidate.Title))
+	fmt.Fprintf(&builder, "body:\n%s\n", strings.TrimSpace(candidate.Body))
+	return builder.String()
+}

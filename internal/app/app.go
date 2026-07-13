@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,16 +29,17 @@ type PreviewResult struct {
 }
 
 type Service struct {
-	logger     *log.Logger
-	config     config.Config
-	store      *store.Store
-	poster     poster.Poster
-	selector   *selection.Engine
-	feeds      map[string]feeds.Source
-	textADay   *textadayfeed.Engine
-	manager    *management.Handler
-	location   *time.Location
-	configPath string
+	logger           *log.Logger
+	config           config.Config
+	store            *store.Store
+	poster           poster.Poster
+	quoteJudgeClient *http.Client
+	selector         *selection.Engine
+	feeds            map[string]feeds.Source
+	textADay         *textadayfeed.Engine
+	manager          *management.Handler
+	location         *time.Location
+	configPath       string
 }
 
 func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, error) {
@@ -74,14 +76,15 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 		return nil, err
 	}
 	svc := &Service{
-		logger:     logger,
-		config:     cfg,
-		store:      st,
-		selector:   selector,
-		feeds:      map[string]feeds.Source{},
-		textADay:   textADay,
-		location:   loc,
-		configPath: configPath,
+		logger:           logger,
+		config:           cfg,
+		store:            st,
+		quoteJudgeClient: &http.Client{Timeout: 20 * time.Second},
+		selector:         selector,
+		feeds:            map[string]feeds.Source{},
+		textADay:         textADay,
+		location:         loc,
+		configPath:       configPath,
 	}
 	if cfg.MatrixEnabled() {
 		matrixPoster, err := poster.NewMatrixPoster(ctx, cfg.MatrixHomeserver, cfg.MatrixAccessToken, cfg.MatrixUserID, cfg.MatrixCryptoPickleKey, cfg.ManagementRoom, cfg.DataDir, logger)
@@ -245,13 +248,51 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 		}
 		return s.postFallback(ctx, spec, choice, warning, now)
 	}
-	choice, decision, err := s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
-	if err != nil {
-		choice, warning, ok := s.fallbackFromCandidates(now, spec, candidates, err)
-		if !ok {
-			return "", err
+	choice := model.Candidate{}
+	decision := selection.Decision{}
+	selected := false
+	if s.isQuoteSource(spec) {
+		for attempts := 0; attempts < len(candidates); attempts++ {
+			choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+			if err != nil {
+				break
+			}
+			reject, reason, judged, judgeErr := s.shouldSkipQuoteCandidate(ctx, spec, choice)
+			if judgeErr != nil {
+				s.logger.Printf("quote judge unavailable for %s (%s): %v", spec.ID, choice.ItemID, judgeErr)
+				selected = true
+				break
+			}
+			if !judged || !reject {
+				selected = true
+				break
+			}
+			if reason == "" {
+				reason = "quote rejected by OpenRouter"
+			}
+			if err := s.store.MarkNeverShow(choice.ItemID, reason); err != nil {
+				s.logger.Printf("quote judge rejected %s but failed to mark never-show: %v", choice.ItemID, err)
+				break
+			}
+			s.logger.Printf("quote judge rejected %s: %s", choice.ItemID, reason)
 		}
-		return s.postFallback(ctx, spec, choice, warning, now)
+		if !selected {
+			choice, warning, ok := s.fallbackCandidate(spec.ID, fmt.Errorf("all quote candidates were rejected by AI"))
+			if !ok {
+				return "", fmt.Errorf("all quote candidates were rejected by AI")
+			}
+			return s.postFallback(ctx, spec, choice, warning, now)
+		}
+	} else {
+		choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+		if err != nil {
+			choice, warning, ok := s.fallbackFromCandidates(now, spec, candidates, err)
+			if !ok {
+				return "", err
+			}
+			return s.postFallback(ctx, spec, choice, warning, now)
+		}
+		selected = true
 	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {
@@ -642,6 +683,10 @@ func (s *Service) Uninstall(ctx context.Context) error {
 	s.config.MatrixCryptoPickleKey = ""
 	s.config.TextADayOpenRouterAPIKey = ""
 	s.config.TextADayOpenRouterModel = ""
+	s.config.QuoteOpenRouterAPIKey = ""
+	s.config.QuoteOpenRouterModel = ""
+	s.config.QuoteOpenRouterFallback = ""
+	s.config.QuoteOpenRouterBaseURL = ""
 	s.config.Streams = nil
 	if err := s.saveConfig(); err != nil {
 		return err
