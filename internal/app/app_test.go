@@ -364,3 +364,48 @@ func TestRunStreamKeepsOriginalWordSentenceWhenBoostUnavailable(t *testing.T) {
 		t.Fatalf("did not expect original sentence marker when boost fails")
 	}
 }
+
+func TestFormatDMCommandSetsPrivateWordHistogram(t *testing.T) {
+	configPath := t.TempDir() + "/textaday.json"
+	dir := t.TempDir()
+	histogramPath := filepath.Join(dir, "histogram.csv")
+	if err := os.WriteFile(histogramPath, []byte("word,count\nrare,1\ncommon,100\n"), 0o644); err != nil {
+		t.Fatalf("write histogram: %v", err)
+	}
+	roomID := "!dm-room:example.com"
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Streams = []model.StreamSpec{{
+		ID:        "private-word",
+		Name:      "Private Word",
+		Kind:      model.StreamKindPrivate,
+		Room:      model.RoomSpec{RoomID: roomID, Name: "Private Word"},
+		Schedule:  model.ScheduleSpec{DailyAt: "10:00", Timezone: "UTC"},
+		Source:    model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join(dir, "words.csv")},
+		Selection: model.SelectionSpec{FreshFirst: true, MaxCandidates: 128},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	if err := service.store.SetDMRoom(model.DMRoomState{UserID: "@alice:example.com", RoomID: roomID, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("set dm room: %v", err)
+	}
+	result, err := service.FormatDMCommand(context.Background(), "@alice:example.com", "histogram "+histogramPath)
+	if err != nil {
+		t.Fatalf("format dm command: %v", err)
+	}
+	if !strings.Contains(result, "set histogram for private-word") {
+		t.Fatalf("unexpected command result: %q", result)
+	}
+	updated, ok := service.ConfiguredStream("private-word")
+	if !ok {
+		t.Fatal("missing updated stream")
+	}
+	if updated.Source.HistogramPath != histogramPath {
+		t.Fatalf("unexpected histogram path %q", updated.Source.HistogramPath)
+	}
+}

@@ -8,7 +8,7 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 - [x] quote of the day, use AI to decide if it's bad and should be skipped
 - [x] quote of the day should read from a csv corpus file
 - [x] define how the quote corpus is supplied if it is too large to commit to the repo, either by server-side placement or by a fetchable source
-- [ ] word of the day with sentence, ability to track words and decide if it's a good one for the day, bias from news articles, ingest a tome of known materials to skip words
+- [x] word of the day with sentence, ability to track words and decide if it's a good one for the day, bias from news articles, ingest a tome of known materials to skip words
 - [x] word of the day should use a strong college-to-graduate-level dictionary source
 - [x] word of the day should generate a short, succinct enrichment bundle with best-effort sentence, etymology, optional translations, alternate usage examples, thesaurus hints, and rhyming where useful
 
@@ -21,7 +21,7 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 - [x] de-duplicate stream content across history and sources
 - [x] if a stream runs out of fresh content or fetches fail, fall back to an older item at random and include a warning with context about the failure
 - [x] let users upload or point the bot at a word histogram in csv or json so word-of-the-day can bias toward unfamiliar words
-- [ ] let a private DM upload histogram apply only to that user
+- [x] let a private DM upload histogram apply only to that user
 - [x] let each user converse with the bot in a DM
 - [x] let users discover and join the public space and public rooms by default
 - [x] do not create private rooms by default

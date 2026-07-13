@@ -139,6 +139,7 @@ func (h *Handler) help() string {
 		"uninstall - clean up rooms and remove all config/state",
 		"invite <id> <user-id> - invite a user to a stream room",
 		"join <id> <user-id> - invite a user to a public stream and its shared space",
+		"histogram <path> - set the histogram for your private word stream (DM only)",
 		"source <id> <kind> <path> - attach or replace a source for a stream",
 	}, "\n")
 }

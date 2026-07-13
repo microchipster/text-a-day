@@ -890,5 +890,54 @@ func (s *Service) FormatDMCommand(ctx context.Context, userID, input string) (st
 	if userID == "" {
 		return "user id is required", nil
 	}
+	fields := strings.Fields(strings.TrimSpace(input))
+	if len(fields) > 0 && strings.EqualFold(fields[0], "histogram") {
+		if len(fields) < 2 {
+			return "usage: histogram <path>", nil
+		}
+		return s.setPrivateWordHistogram(ctx, userID, fields[1])
+	}
 	return s.manager.Handle(ctx, input, time.Now().UTC())
+}
+
+func (s *Service) setPrivateWordHistogram(ctx context.Context, userID, histogramPath string) (string, error) {
+	if strings.TrimSpace(histogramPath) == "" {
+		return "histogram path is required", nil
+	}
+	room, ok := s.store.DMRoom(userID)
+	if !ok || room.RoomID == "" {
+		roomID, err := s.poster.EnsureDMRoom(ctx, userID)
+		if err != nil {
+			return "ensure dm room: " + err.Error(), nil
+		}
+		if err := s.store.SetDMRoom(model.DMRoomState{UserID: userID, RoomID: roomID, CreatedAt: time.Now().UTC()}); err != nil {
+			return "save dm room: " + err.Error(), nil
+		}
+		room = model.DMRoomState{UserID: userID, RoomID: roomID}
+	}
+	spec, ok := s.privateStreamForRoom(room.RoomID)
+	if !ok {
+		return "no private stream is linked to your DM room", nil
+	}
+	if !s.isWordSource(spec) {
+		return "the linked private stream is not a word stream", nil
+	}
+	source := spec.Source
+	source.HistogramPath = s.resolveDataPath(histogramPath, histogramPath)
+	if err := s.UpdateStreamSource(ctx, spec.ID, source); err != nil {
+		return "update histogram: " + err.Error(), nil
+	}
+	return fmt.Sprintf("set histogram for %s", spec.ID), nil
+}
+
+func (s *Service) privateStreamForRoom(roomID string) (model.StreamSpec, bool) {
+	for _, spec := range s.ConfiguredStreams() {
+		if spec.Kind != model.StreamKindPrivate {
+			continue
+		}
+		if spec.Room.RoomID == roomID {
+			return spec, true
+		}
+	}
+	return model.StreamSpec{}, false
 }
