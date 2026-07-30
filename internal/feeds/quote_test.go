@@ -2,6 +2,8 @@ package feeds
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,7 +31,9 @@ func TestQuoteSourceParsesPlaintextCorpus(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write corpus: %v", err)
 	}
-	source := QuoteSource{Spec: model.SourceSpec{Kind: "quote_text", Path: path}}
+	server := httptest.NewServer(http.FileServer(http.Dir(filepath.Dir(path))))
+	defer server.Close()
+	source := QuoteSource{Spec: model.SourceSpec{Kind: "quote_text", Path: server.URL + "/quotes.txt"}}
 	candidates, _, err := source.Candidates(context.Background(), model.StreamState{})
 	if err != nil {
 		t.Fatalf("candidates: %v", err)

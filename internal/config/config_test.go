@@ -29,12 +29,12 @@ func TestSaveLoadPreservesPinnedRoomID(t *testing.T) {
 	}
 }
 
-func TestDefaultWordStreamUsesOfflineDictionary(t *testing.T) {
+func TestDefaultWordStreamUsesFrozenDictionaryURL(t *testing.T) {
 	cfg := Default()
 	for _, stream := range cfg.Streams {
 		if stream.ID == "word-of-the-day" {
-			if stream.Source.DictionaryPath != filepath.Join("data", "dictionary.db") || stream.Source.RhymePath != stream.Source.DictionaryPath {
-				t.Fatalf("word stream is not wired to the offline dictionary: %+v", stream.Source)
+			if stream.Source.DictionaryPath != defaultDictionaryURL || stream.Source.RhymePath != defaultDictionaryURL {
+				t.Fatalf("word stream is not wired to the frozen dictionary URL: %+v", stream.Source)
 			}
 			return
 		}

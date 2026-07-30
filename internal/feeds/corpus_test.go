@@ -2,6 +2,9 @@ package feeds
 
 import (
 	"context"
+	"database/sql"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,20 +27,26 @@ func TestCorpusSourceSkipsKnownVocabWords(t *testing.T) {
 func TestCorpusSourceUsesWordHistogramForBias(t *testing.T) {
 	dir := t.TempDir()
 	corpus := filepath.Join(dir, "vocab.csv")
-	if err := os.WriteFile(corpus, []byte("1,rare,uncommon,An uncommon word.\n2,common,usual,A usual word.\n"), 0o600); err != nil {
+	if err := os.WriteFile(corpus, []byte("1,useful,important,A useful word.\n2,common,usual,A usual word.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	histogram := filepath.Join(dir, "histogram.csv")
-	if err := os.WriteFile(histogram, []byte("word,count\nrare,1\ncommon,100\n"), 0o600); err != nil {
+	if err := os.WriteFile(histogram, []byte("word,count\nuseful,1\ncommon,100\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus, HistogramPath: histogram, WeightBias: 2}}
+	dictionary := filepath.Join(dir, "wordnet.json")
+	if err := os.WriteFile(dictionary, []byte(`{"useful":{"definition":"worth using","etymology":"from useful","synonyms":["helpful"],"examples":["A useful tool."],"translations":["French: utile"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	defer server.Close()
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: server.URL + "/vocab.csv", HistogramPath: server.URL + "/histogram.csv", DictionaryPath: server.URL + "/wordnet.json", WeightBias: 2}}
 	candidates, _, err := source.Candidates(context.Background(), model.StreamState{})
 	if err != nil {
 		t.Fatalf("candidates: %v", err)
 	}
 	if len(candidates) != 2 || candidates[0].Weight <= candidates[1].Weight {
-		t.Fatalf("expected rare word to receive higher weight: %+v", candidates)
+		t.Fatalf("expected enriched useful word to outrank familiar common word: %+v", candidates)
 	}
 }
 
@@ -55,7 +64,9 @@ func TestCorpusSourceAddsDictionaryAndRhymeEnrichment(t *testing.T) {
 	if err := os.WriteFile(rhymes, []byte(`{"sonder":["ponder","wander"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus, DictionaryPath: dictionary, RhymePath: rhymes}}
+	server := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	defer server.Close()
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: server.URL + "/vocab.csv", DictionaryPath: server.URL + "/wordnet.json", RhymePath: server.URL + "/cmudict-rhymes.json"}}
 	items, _, err := source.Candidates(context.Background(), model.StreamState{})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +84,27 @@ func TestCorpusSourceAddsDictionaryAndRhymeEnrichment(t *testing.T) {
 }
 
 func TestWordNetSQLiteDatabaseLoadsDictionaryEntries(t *testing.T) {
-	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join("..", "..", "fixtures", "vocab.csv"), DictionaryPath: filepath.Join("..", "..", "data", "dictionary.db"), RhymePath: filepath.Join("..", "..", "data", "dictionary.db")}}
+	dbPath := filepath.Join(t.TempDir(), "dictionary.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`create table dictionary(word text, definition text)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`create table thesaurus(word text, synonyms text, antonyms text)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`insert into dictionary(word, definition) values ('serendipity', 'happy accident')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`insert into thesaurus(word, synonyms, antonyms) values ('serendipity', 'fluke, chance', 'misfortune')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join("..", "..", "fixtures", "vocab.csv"), DictionaryPath: dbPath, RhymePath: dbPath}}
 	items, _, err := source.Candidates(context.Background(), model.StreamState{})
 	if err != nil {
 		t.Fatal(err)

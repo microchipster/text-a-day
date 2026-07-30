@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 
@@ -17,12 +16,12 @@ type QuoteSource struct {
 
 func (q *QuoteSource) Describe() string { return q.Spec.Kind }
 
-func (q *QuoteSource) Candidates(_ context.Context, state model.StreamState) ([]model.Candidate, model.StreamState, error) {
+func (q *QuoteSource) Candidates(ctx context.Context, state model.StreamState) ([]model.Candidate, model.StreamState, error) {
 	path := q.Spec.Path
 	if path == "" {
 		return nil, state, fmt.Errorf("%s source missing path", q.Spec.Kind)
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := readSourceBytes(ctx, path)
 	if err != nil {
 		return nil, state, err
 	}

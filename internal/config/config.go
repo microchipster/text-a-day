@@ -12,6 +12,9 @@ import (
 	"textaday/internal/model"
 )
 
+const defaultDictionaryURL = "https://github.com/caarmen/poet-assistant/raw/48b9991fcb23c3b0e324198bf42e6d16d2b8fc88/app/src/main/assets/poet_assistant.db"
+const defaultQuoteCorpusPath = "quod/archive.csv"
+
 type Config struct {
 	DataDir                   string             `json:"data_dir"`
 	Timezone                  string             `json:"timezone"`
@@ -59,7 +62,7 @@ func Default() Config {
 				Enabled:   model.BoolPtr(true),
 				Room:      model.RoomSpec{Name: "Quote of the Day", Topic: "Daily quote with quality filtering", Kind: string(model.StreamKindPublic)},
 				Schedule:  model.ScheduleSpec{DailyAt: "09:15", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "quote_text", Path: "quote_of_the_day.csv"},
+				Source:    model.SourceSpec{Kind: "quote_text", Path: defaultQuoteCorpusPath},
 				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
 			},
 			{
@@ -69,7 +72,7 @@ func Default() Config {
 				Enabled:   model.BoolPtr(true),
 				Room:      model.RoomSpec{Name: "Word of the Day", Topic: "Daily vocab word, meaning, and sentence", Kind: string(model.StreamKindPublic)},
 				Schedule:  model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join(fixtures, "vocab.csv"), KnownWordsPath: filepath.Join(fixtures, "known_words.txt"), ExcludedPath: filepath.Join(fixtures, "known_words.txt"), DictionaryPath: filepath.Join("data", "dictionary.db"), RhymePath: filepath.Join("data", "dictionary.db"), WeightBias: 1.0},
+				Source:    model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join(fixtures, "vocab.csv"), KnownWordsPath: filepath.Join(fixtures, "known_words.txt"), ExcludedPath: filepath.Join(fixtures, "known_words.txt"), DictionaryPath: defaultDictionaryURL, RhymePath: defaultDictionaryURL, WeightBias: 1.0},
 				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
 			},
 		},
@@ -210,8 +213,8 @@ func migrateQuoteCorpus(cfg *Config) {
 		if cfg.Streams[i].Source.Kind == "quote_csv" || cfg.Streams[i].Source.Kind == "quote" || cfg.Streams[i].Source.Kind == "csv" {
 			cfg.Streams[i].Source.Kind = "quote_text"
 		}
-		if cfg.Streams[i].Source.Path == "" {
-			cfg.Streams[i].Source.Path = "quote_of_the_day.csv"
+		if cfg.Streams[i].Source.Path == "" || cfg.Streams[i].Source.Path == "quote_of_the_day.csv" {
+			cfg.Streams[i].Source.Path = defaultQuoteCorpusPath
 		}
 	}
 }

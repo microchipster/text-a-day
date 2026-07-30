@@ -28,18 +28,18 @@ fi
 mkdir -p "$DATA_DIR"
 
 seed_quote_corpus() {
-	if [[ -f "$DATA_DIR/quote_of_the_day.csv" ]]; then
+	if [[ -f "$DATA_DIR/quod/archive.csv" ]]; then
 		return
 	fi
 	for candidate in \
-		"$SCRIPT_DIR/data/quote_of_the_day.csv" \
-		"$SCRIPT_DIR/data/quote_of_the_day.txt" \
-		"$SCRIPT_DIR/quote_of_the_day.csv" \
-		"$SCRIPT_DIR/quote_of_the_day.txt" \
-		"/opt/textaday/quote_of_the_day.csv" \
-		"/opt/textaday/quote_of_the_day.txt"; do
+		"$DATA_DIR/quote_of_the_day.csv" \
+		"$DATA_DIR/quote_of_the_day.txt" \
+		"$SCRIPT_DIR/data/quod/archive.csv" \
+		"$SCRIPT_DIR/quod/archive.csv" \
+		"/opt/textaday/quod/archive.csv"; do
 		if [[ -f "$candidate" ]]; then
-			cp "$candidate" "$DATA_DIR/quote_of_the_day.csv"
+			mkdir -p "$DATA_DIR/quod"
+			cp "$candidate" "$DATA_DIR/quod/archive.csv"
 			return
 		fi
 	done

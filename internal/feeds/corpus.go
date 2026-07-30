@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -32,27 +31,25 @@ type wordEnrichment struct {
 
 func (c *CorpusSource) Describe() string { return c.Spec.Kind }
 
-func (c *CorpusSource) Candidates(_ context.Context, state model.StreamState) ([]model.Candidate, model.StreamState, error) {
+func (c *CorpusSource) Candidates(ctx context.Context, state model.StreamState) ([]model.Candidate, model.StreamState, error) {
 	path := c.Spec.Path
 	if path == "" {
 		return nil, state, fmt.Errorf("%s source missing path", c.Spec.Kind)
 	}
-	file, err := os.Open(path)
+	raw, err := readSourceBytes(ctx, path)
 	if err != nil {
 		return nil, state, err
 	}
-	defer file.Close()
-
-	reader := csv.NewReader(file)
+	reader := csv.NewReader(strings.NewReader(string(raw)))
 	reader.FieldsPerRecord = -1
 	records, err := reader.ReadAll()
 	if err != nil {
 		return nil, state, err
 	}
-	skipWords := loadSkipWords(c.Spec.KnownWordsPath, c.Spec.ExcludedPath)
-	histogram := loadWordHistogram(c.Spec.HistogramPath)
-	dictionary := loadWordEnrichment(c.Spec.DictionaryPath)
-	rhymes := loadWordRhymes(c.Spec.RhymePath)
+	skipWords := loadSkipWords(ctx, c.Spec.KnownWordsPath, c.Spec.ExcludedPath)
+	histogram := loadWordHistogram(ctx, c.Spec.HistogramPath)
+	dictionary := loadWordEnrichment(ctx, c.Spec.DictionaryPath)
+	rhymes := loadWordRhymes(ctx, c.Spec.RhymePath)
 	items := make([]model.Candidate, 0, len(records))
 	for i, record := range records {
 		if len(record) == 0 {
@@ -123,15 +120,19 @@ func nonEmpty(values []string) []string {
 	return result
 }
 
-func loadWordEnrichment(path string) map[string]wordEnrichment {
+func loadWordEnrichment(ctx context.Context, path string) map[string]wordEnrichment {
 	result := map[string]wordEnrichment{}
 	if path == "" {
 		return result
 	}
-	if strings.HasSuffix(strings.ToLower(path), ".db") || strings.HasSuffix(strings.ToLower(path), ".sqlite") {
-		return loadSQLiteWordEnrichment(path)
+	resolved, err := resolveSourcePath(ctx, path)
+	if err != nil {
+		return result
 	}
-	raw, err := os.ReadFile(path)
+	if strings.HasSuffix(strings.ToLower(resolved), ".db") || strings.HasSuffix(strings.ToLower(resolved), ".sqlite") {
+		return loadSQLiteWordEnrichment(resolved)
+	}
+	raw, err := readSourceBytes(ctx, path)
 	if err != nil || json.Unmarshal(raw, &result) != nil {
 		return map[string]wordEnrichment{}
 	}
@@ -203,15 +204,19 @@ func appendUnique(values []string, additions ...string) []string {
 	return values
 }
 
-func loadWordRhymes(path string) map[string][]string {
+func loadWordRhymes(ctx context.Context, path string) map[string][]string {
 	result := map[string][]string{}
 	if path == "" {
 		return result
 	}
-	if strings.HasSuffix(strings.ToLower(path), ".db") || strings.HasSuffix(strings.ToLower(path), ".sqlite") {
-		return loadSQLiteWordRhymes(path)
+	resolved, err := resolveSourcePath(ctx, path)
+	if err != nil {
+		return result
 	}
-	raw, err := os.ReadFile(path)
+	if strings.HasSuffix(strings.ToLower(resolved), ".db") || strings.HasSuffix(strings.ToLower(resolved), ".sqlite") {
+		return loadSQLiteWordRhymes(resolved)
+	}
+	raw, err := readSourceBytes(ctx, path)
 	if err != nil || json.Unmarshal(raw, &result) != nil {
 		return map[string][]string{}
 	}
@@ -261,16 +266,42 @@ func vocabularyWeight(candidate model.Candidate, histogram map[string]float64, b
 	if count < 0 {
 		count = 0
 	}
-	// Lower observed frequency gets a modest boost without making selection deterministic.
-	return 1 + bias/(1+math.Log1p(count))
+	weight := 1 + bias*wordUtilityWeight(candidate)
+	if count > 0 {
+		weight /= 1 + math.Log1p(count)*(1+bias)
+	}
+	if weight < 0.05 {
+		return 0.05
+	}
+	return weight
 }
 
-func loadWordHistogram(path string) map[string]float64 {
+func wordUtilityWeight(candidate model.Candidate) float64 {
+	keys := []string{"definition", "etymology", "synonyms", "antonyms", "examples", "translations", "rhymes"}
+	score := 0.0
+	for _, key := range keys {
+		if strings.TrimSpace(candidate.Metadata[key]) != "" {
+			score += 1
+		}
+	}
+	if strings.TrimSpace(candidate.Metadata["meaning"]) != "" {
+		score += 0.25
+	}
+	if strings.TrimSpace(candidate.Metadata["sentence"]) != "" {
+		score += 0.25
+	}
+	if len(strings.TrimSpace(candidate.Title)) >= 6 {
+		score += 0.25
+	}
+	return score / 4
+}
+
+func loadWordHistogram(ctx context.Context, path string) map[string]float64 {
 	result := map[string]float64{}
 	if path == "" {
 		return result
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := readSourceBytes(ctx, path)
 	if err != nil {
 		return result
 	}
@@ -343,13 +374,13 @@ func field(record []string, idx int) string {
 	return strings.TrimSpace(record[idx])
 }
 
-func loadSkipWords(paths ...string) map[string]struct{} {
+func loadSkipWords(ctx context.Context, paths ...string) map[string]struct{} {
 	set := map[string]struct{}{}
 	for _, path := range paths {
 		if path == "" {
 			continue
 		}
-		data, err := os.ReadFile(path)
+		data, err := readSourceBytes(ctx, path)
 		if err != nil {
 			continue
 		}

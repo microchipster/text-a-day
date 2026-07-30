@@ -492,7 +492,7 @@ func (s *Service) sourceFor(spec model.StreamSpec) (feeds.Source, error) {
 		source = &feeds.StaticSource{Spec: spec.Source}
 	case "csv", "quote_csv", "quote", "quote_text", "quote_plaintext", "vocab_csv", "vocab":
 		if normalizeKind(spec.Source.Kind) == "quote_text" || normalizeKind(spec.Source.Kind) == "quote_plaintext" {
-			spec.Source.Path = s.resolveDataPath(spec.Source.Path, "quote_of_the_day.csv")
+			spec.Source.Path = s.resolveDataPath(spec.Source.Path, "quod/archive.csv")
 			source = &feeds.QuoteSource{Spec: spec.Source}
 			break
 		}
@@ -782,6 +782,9 @@ func (s *Service) saveConfig() error {
 }
 
 func (s *Service) resolveDataPath(path, fallback string) string {
+	if isHTTPSource(path) {
+		return path
+	}
 	if path != "" && filepath.IsAbs(path) {
 		return path
 	}
@@ -792,6 +795,11 @@ func (s *Service) resolveDataPath(path, fallback string) string {
 		return filepath.Join(s.config.DataDir, path)
 	}
 	return filepath.Join(s.config.DataDir, path)
+}
+
+func isHTTPSource(path string) bool {
+	path = strings.TrimSpace(path)
+	return strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://")
 }
 
 func (s *Service) isTextADay(spec model.StreamSpec) bool {
