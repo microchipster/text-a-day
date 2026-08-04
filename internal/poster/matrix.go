@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/dbutil"
@@ -237,26 +238,50 @@ func (p *MatrixPoster) EnsureSpace(ctx context.Context, name string) (string, er
 	p.mu.Lock()
 	if id, ok := p.spaceIDs[name]; ok {
 		p.mu.Unlock()
+		if err := p.reconcilePublicRoom(ctx, id, p.publicAlias("space-"+name)); err != nil {
+			return "", err
+		}
 		return id, nil
 	}
 	p.mu.Unlock()
-	roomID, err := p.client.CreateRoom(ctx, p.publicRoomRequest(name, "m.space", name))
+	alias := p.publicAlias("space-" + name)
+	roomID, err := p.client.CreateRoom(ctx, p.publicRoomRequest(name, "m.space", publicAliasLocalpart(alias)))
 	if err != nil {
 		return "", err
 	}
 	p.mu.Lock()
 	p.spaceIDs[name] = roomID.RoomID.String()
 	p.mu.Unlock()
+	if _, err := p.client.SendStateEvent(ctx, roomID.RoomID, event.StateCanonicalAlias, "", &event.CanonicalAliasEventContent{Alias: alias}); err != nil {
+		return "", err
+	}
 	return roomID.RoomID.String(), nil
+}
+
+func (p *MatrixPoster) ReconcilePublicSpace(ctx context.Context, roomID, name string) error {
+	if roomID == "" || name == "" {
+		return fmt.Errorf("public space id and name are required")
+	}
+	return p.reconcilePublicRoom(ctx, roomID, p.publicAlias("space-"+name))
 }
 
 func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (string, error) {
 	if spec.Room.RoomID != "" {
+		if spec.Kind == model.StreamKindPublic {
+			if err := p.reconcilePublicRoom(ctx, spec.Room.RoomID, p.publicAlias(spec.ID)); err != nil {
+				return "", err
+			}
+		}
 		return spec.Room.RoomID, nil
 	}
 	p.mu.Lock()
 	if id, ok := p.roomIDs[spec.ID]; ok {
 		p.mu.Unlock()
+		if spec.Kind == model.StreamKindPublic {
+			if err := p.reconcilePublicRoom(ctx, id, p.publicAlias(spec.ID)); err != nil {
+				return "", err
+			}
+		}
 		return id, nil
 	}
 	p.mu.Unlock()
@@ -269,14 +294,15 @@ func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (s
 	}
 	alias := ""
 	if spec.Kind == model.StreamKindPublic {
-		alias = spec.ID
+		alias = publicAliasLocalpart(p.publicAlias(spec.ID))
 	}
 	request := &mautrix.ReqCreateRoom{
-		Name:          spec.Room.Name,
-		Topic:         spec.Room.Topic,
-		Preset:        preset,
-		Visibility:    visibility,
-		RoomAliasName: alias,
+		Name:            spec.Room.Name,
+		Topic:           spec.Room.Topic,
+		Preset:          preset,
+		Visibility:      visibility,
+		RoomAliasName:   alias,
+		CreationContent: map[string]any{"type": "m.room"},
 		InitialState: []*event.Event{{
 			Type:      event.StateEncryption,
 			StateKey:  stringPtr(""),
@@ -300,7 +326,81 @@ func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (s
 		p.roomAliases[roomID.RoomID] = alias
 	}
 	p.mu.Unlock()
+	if spec.Kind == model.StreamKindPublic {
+		if _, err := p.client.SendStateEvent(ctx, roomID.RoomID, event.StateCanonicalAlias, "", &event.CanonicalAliasEventContent{Alias: p.publicAlias(spec.ID)}); err != nil {
+			return "", fmt.Errorf("set canonical alias for %s: %w", spec.ID, err)
+		}
+	}
 	return result, nil
+}
+
+func (p *MatrixPoster) publicAlias(seed string) id.RoomAlias {
+	localpart := make([]rune, 0, len(seed))
+	separator := false
+	for _, char := range strings.ToLower(seed) {
+		if (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') || char == '.' || char == '_' || char == '=' || char == '-' || unicode.IsLetter(char) || unicode.IsDigit(char) {
+			localpart = append(localpart, char)
+			separator = false
+		} else if !separator && len(localpart) > 0 {
+			localpart = append(localpart, '-')
+			separator = true
+		}
+	}
+	value := strings.Trim(string(localpart), "-._")
+	if value == "" {
+		value = "textaday"
+	}
+	return id.RoomAlias("#" + value + ":" + p.client.UserID.Homeserver())
+}
+
+func publicAliasLocalpart(alias id.RoomAlias) string {
+	value := strings.TrimPrefix(string(alias), "#")
+	if index := strings.LastIndexByte(value, ':'); index >= 0 {
+		value = value[:index]
+	}
+	return value
+}
+
+func (p *MatrixPoster) reconcilePublicRoom(ctx context.Context, roomID string, alias id.RoomAlias) error {
+	room := id.RoomID(roomID)
+	resolved, err := p.client.ResolveAlias(ctx, alias)
+	if err != nil {
+		if _, err = p.client.CreateAlias(ctx, alias, room); err != nil {
+			return fmt.Errorf("create public alias %s: %w", alias, err)
+		}
+	} else if resolved.RoomID != room {
+		return fmt.Errorf("public alias %s belongs to %s, expected %s", alias, resolved.RoomID, room)
+	}
+	if _, err := p.client.SendStateEvent(ctx, room, event.StateCanonicalAlias, "", &event.CanonicalAliasEventContent{Alias: alias}); err != nil {
+		return fmt.Errorf("set canonical alias %s: %w", alias, err)
+	}
+
+	p.mu.Lock()
+	admins := append([]id.UserID(nil), p.publicAdmins...)
+	p.mu.Unlock()
+	if len(admins) == 0 {
+		return nil
+	}
+	levels := &event.PowerLevelsEventContent{}
+	if err := p.client.StateEvent(ctx, room, event.StatePowerLevels, "", levels); err != nil {
+		return fmt.Errorf("read power levels for %s: %w", room, err)
+	}
+	changed := false
+	for _, admin := range admins {
+		if levels.Users == nil {
+			levels.Users = map[id.UserID]int{}
+		}
+		if levels.Users[admin] < 100 {
+			levels.Users[admin] = 100
+			changed = true
+		}
+	}
+	if changed {
+		if _, err := p.client.SendStateEvent(ctx, room, event.StatePowerLevels, "", levels); err != nil {
+			return fmt.Errorf("set public admins for %s: %w", room, err)
+		}
+	}
+	return nil
 }
 
 func (p *MatrixPoster) SetPublicAdminUserIDs(userIDs []string) {

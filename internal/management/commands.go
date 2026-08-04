@@ -23,6 +23,7 @@ type ControlPlane interface {
 	RemoveStream(ctx context.Context, streamID string) error
 	Uninstall(ctx context.Context) error
 	EnsureRoom(ctx context.Context, spec model.StreamSpec) (string, error)
+	RoomState(streamID string) (model.RoomState, bool)
 	SetRoom(ctx context.Context, streamID, roomID, spaceID string) error
 	InviteUser(ctx context.Context, streamID, userID string) error
 	InviteUserToSpace(ctx context.Context, spaceID, userID string) error
@@ -342,11 +343,18 @@ func (h *Handler) join(ctx context.Context, args []string) (string, error) {
 	if !ok || spec.Kind != model.StreamKindPublic {
 		return "unknown public stream", nil
 	}
+	if _, err := h.cp.EnsureRoom(ctx, spec); err != nil {
+		return "join room: " + err.Error(), nil
+	}
+	spaceID := spec.Room.SpaceID
+	if room, ok := h.cp.RoomState(args[0]); ok {
+		spaceID = room.SpaceID
+	}
 	if err := h.cp.InviteUser(ctx, args[0], args[1]); err != nil {
 		return "join room: " + err.Error(), nil
 	}
-	if spec.Room.SpaceID != "" {
-		if err := h.cp.InviteUserToSpace(ctx, spec.Room.SpaceID, args[1]); err != nil {
+	if spaceID != "" {
+		if err := h.cp.InviteUserToSpace(ctx, spaceID, args[1]); err != nil {
 			return "join space: " + err.Error(), nil
 		}
 	}

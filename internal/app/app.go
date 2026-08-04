@@ -374,6 +374,29 @@ func cloneMetadata(in map[string]string) map[string]string {
 
 func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string, error) {
 	if spec.Room.RoomID != "" {
+		if spec.Kind == model.StreamKindPublic {
+			roomID, err := s.poster.EnsureRoom(ctx, spec)
+			if err != nil {
+				return "", err
+			}
+			spaceID := spec.Room.SpaceID
+			if spaceID == "" {
+				spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName)
+				if err != nil {
+					return "", err
+				}
+			} else if reconciler, ok := s.poster.(interface {
+				ReconcilePublicSpace(context.Context, string, string) error
+			}); ok {
+				if err := reconciler.ReconcilePublicSpace(ctx, spaceID, s.config.SharedSpaceName); err != nil {
+					return "", err
+				}
+			}
+			if err := s.poster.AddRoomToSpace(ctx, spaceID, roomID); err != nil {
+				return "", err
+			}
+			spec.Room.SpaceID = spaceID
+		}
 		if room, ok := s.store.Room(spec.ID); !ok || room.RoomID != spec.Room.RoomID || room.SpaceID != spec.Room.SpaceID || room.Name != spec.Room.Name || room.Kind != string(spec.Kind) {
 			if err := s.store.SetRoom(model.RoomState{StreamID: spec.ID, RoomID: spec.Room.RoomID, SpaceID: spec.Room.SpaceID, Name: spec.Room.Name, Kind: string(spec.Kind), CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
 				return "", err
@@ -382,6 +405,33 @@ func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string
 		return spec.Room.RoomID, nil
 	}
 	if room, ok := s.store.Room(spec.ID); ok && room.RoomID != "" {
+		if spec.Kind == model.StreamKindPublic {
+			spec.Room.RoomID = room.RoomID
+			roomID, err := s.poster.EnsureRoom(ctx, spec)
+			if err != nil {
+				return "", err
+			}
+			spaceID := room.SpaceID
+			if spaceID == "" {
+				spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName)
+				if err != nil {
+					return "", err
+				}
+			} else if reconciler, ok := s.poster.(interface {
+				ReconcilePublicSpace(context.Context, string, string) error
+			}); ok {
+				if err := reconciler.ReconcilePublicSpace(ctx, spaceID, s.config.SharedSpaceName); err != nil {
+					return "", err
+				}
+			}
+			if err := s.poster.AddRoomToSpace(ctx, spaceID, roomID); err != nil {
+				return "", err
+			}
+			if room.SpaceID != spaceID {
+				room.SpaceID = spaceID
+				_ = s.store.SetRoom(room)
+			}
+		}
 		return room.RoomID, nil
 	}
 	roomID, err := s.poster.EnsureRoom(ctx, spec)
@@ -393,6 +443,12 @@ func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string
 		if spaceID == "" {
 			spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName)
 			if err != nil {
+				return "", err
+			}
+		} else if reconciler, ok := s.poster.(interface {
+			ReconcilePublicSpace(context.Context, string, string) error
+		}); ok {
+			if err := reconciler.ReconcilePublicSpace(ctx, spaceID, s.config.SharedSpaceName); err != nil {
 				return "", err
 			}
 		}
@@ -589,6 +645,10 @@ func (s *Service) RecentFeedback(streamID string, limit int) []model.FeedbackRec
 
 func (s *Service) EnsureRoom(ctx context.Context, spec model.StreamSpec) (string, error) {
 	return s.ensureRoom(ctx, spec)
+}
+
+func (s *Service) RoomState(streamID string) (model.RoomState, bool) {
+	return s.store.Room(streamID)
 }
 
 func (s *Service) SetRoom(ctx context.Context, streamID, roomID, spaceID string) error {

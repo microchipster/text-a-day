@@ -38,6 +38,7 @@ func (f fakeControlPlane) Uninstall(context.Context) error            { return n
 func (f fakeControlPlane) EnsureRoom(context.Context, model.StreamSpec) (string, error) {
 	return "!room", nil
 }
+func (f fakeControlPlane) RoomState(string) (model.RoomState, bool)                   { return model.RoomState{}, false }
 func (f fakeControlPlane) SetRoom(context.Context, string, string, string) error      { return nil }
 func (f fakeControlPlane) InviteUser(context.Context, string, string) error           { return nil }
 func (f fakeControlPlane) UserInRoom(context.Context, string, string) (bool, error)   { return true, nil }
@@ -47,6 +48,34 @@ func (f fakeControlPlane) RecordFeedback(context.Context, model.FeedbackRecord) 
 type mirrorControlPlane struct {
 	fakeControlPlane
 	registered []model.StreamSpec
+}
+
+type joinControlPlane struct {
+	fakeControlPlane
+	ensured    bool
+	room       model.RoomState
+	roomUsers  []string
+	spaceUsers []string
+}
+
+func (f *joinControlPlane) EnsureRoom(_ context.Context, _ model.StreamSpec) (string, error) {
+	f.ensured = true
+	f.room = model.RoomState{StreamID: "quote-of-the-day", RoomID: "!room:example.com", SpaceID: "!space:example.com"}
+	return f.room.RoomID, nil
+}
+
+func (f *joinControlPlane) RoomState(string) (model.RoomState, bool) {
+	return f.room, f.room.RoomID != ""
+}
+
+func (f *joinControlPlane) InviteUser(_ context.Context, _, userID string) error {
+	f.roomUsers = append(f.roomUsers, userID)
+	return nil
+}
+
+func (f *joinControlPlane) InviteUserToSpace(_ context.Context, _, userID string) error {
+	f.spaceUsers = append(f.spaceUsers, userID)
+	return nil
 }
 
 func (f *mirrorControlPlane) RegisterStream(_ context.Context, spec model.StreamSpec) error {
@@ -93,6 +122,18 @@ func TestHandleJoinInvitesPublicRoomAndSpace(t *testing.T) {
 	got, err := h.Handle(context.Background(), "join quote-of-the-day @alice:example.com", time.Now())
 	if err != nil || got != "invited @alice:example.com to quote-of-the-day" {
 		t.Fatalf("got %q, err=%v", got, err)
+	}
+}
+
+func TestHandleJoinCreatesRoomAndInvitesSharedSpace(t *testing.T) {
+	fake := &joinControlPlane{fakeControlPlane: fakeControlPlane{streams: []model.StreamSpec{{ID: "quote-of-the-day", Kind: model.StreamKindPublic}}}}
+	h := New(fake)
+	got, err := h.Handle(context.Background(), "join quote-of-the-day @alice:example.com", time.Now())
+	if err != nil || got != "invited @alice:example.com to quote-of-the-day" {
+		t.Fatalf("got %q, err=%v", got, err)
+	}
+	if !fake.ensured || len(fake.roomUsers) != 1 || len(fake.spaceUsers) != 1 {
+		t.Fatalf("ensured=%v room_users=%v space_users=%v", fake.ensured, fake.roomUsers, fake.spaceUsers)
 	}
 }
 

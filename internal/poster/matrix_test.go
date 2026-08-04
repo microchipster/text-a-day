@@ -58,6 +58,8 @@ func TestMatrixPosterCreatesRoom(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!room"})
 			return
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/state/m.room.canonical_alias/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$alias"})
 		default:
 			http.NotFound(w, r)
 		}
@@ -68,6 +70,7 @@ func TestMatrixPosterCreatesRoom(t *testing.T) {
 		t.Fatalf("new poster: %v", err)
 	}
 	poster.client.Client = server.Client()
+	poster.SetPublicAdminUserIDs([]string{"@admin:example.com"})
 	roomID, err := poster.EnsureRoom(context.Background(), model.StreamSpec{ID: "stream", Room: model.RoomSpec{Name: "Room", Topic: "Topic"}, Kind: model.StreamKindPublic})
 	if err != nil {
 		t.Fatalf("ensure room: %v", err)
@@ -80,6 +83,107 @@ func TestMatrixPosterCreatesRoom(t *testing.T) {
 	}
 	if gotBody["room_alias_name"] != "stream" {
 		t.Fatalf("unexpected alias: %v", gotBody["room_alias_name"])
+	}
+	if gotBody["preset"] != "public_chat" {
+		t.Fatalf("unexpected preset: %v", gotBody["preset"])
+	}
+	creation, ok := gotBody["creation_content"].(map[string]any)
+	if !ok || creation["type"] != "m.room" {
+		t.Fatalf("unexpected creation content: %v", gotBody["creation_content"])
+	}
+	levels, ok := gotBody["power_level_content_override"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing power-level override: %v", gotBody)
+	}
+	users, ok := levels["users"].(map[string]any)
+	if !ok || users["@admin:example.com"] != float64(100) {
+		t.Fatalf("unexpected public admins: %v", levels["users"])
+	}
+}
+
+func TestMatrixPosterCreatesPublicSpace(t *testing.T) {
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/createRoom":
+			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!space"})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/state/m.room.canonical_alias/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$alias"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	poster.SetPublicAdminUserIDs([]string{"@admin:example.com"})
+	spaceID, err := poster.EnsureSpace(context.Background(), "Text A Day")
+	if err != nil {
+		t.Fatalf("ensure space: %v", err)
+	}
+	if spaceID != "!space" {
+		t.Fatalf("unexpected space id %q", spaceID)
+	}
+	if gotBody["visibility"] != "public" || gotBody["preset"] != "public_chat" {
+		t.Fatalf("unexpected public space settings: %v", gotBody)
+	}
+	creation, ok := gotBody["creation_content"].(map[string]any)
+	if !ok || creation["type"] != "m.space" {
+		t.Fatalf("unexpected space creation content: %v", gotBody["creation_content"])
+	}
+	if gotBody["room_alias_name"] != "space-text-a-day" {
+		t.Fatalf("unexpected space alias: %v", gotBody["room_alias_name"])
+	}
+}
+
+func TestMatrixPosterRepairsPinnedPublicRoom(t *testing.T) {
+	var powerLevels map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case strings.Contains(r.URL.Path, "/directory/room/") && r.Method == http.MethodGet:
+			w.WriteHeader(http.StatusNotFound)
+		case strings.Contains(r.URL.Path, "/directory/room/") && r.Method == http.MethodPut:
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!room"})
+		case strings.Contains(r.URL.Path, "/state/m.room.power_levels/") && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"users": map[string]int{}})
+		case strings.Contains(r.URL.Path, "/state/m.room.power_levels/") && r.Method == http.MethodPut:
+			if err := json.NewDecoder(r.Body).Decode(&powerLevels); err != nil {
+				t.Fatalf("decode power levels: %v", err)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$levels"})
+		case strings.Contains(r.URL.Path, "/state/m.room.canonical_alias/") && r.Method == http.MethodPut:
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$alias"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	poster.SetPublicAdminUserIDs([]string{"@admin:example.com"})
+	roomID, err := poster.EnsureRoom(context.Background(), model.StreamSpec{ID: "Pinned Room", Room: model.RoomSpec{RoomID: "!room", Name: "Room"}, Kind: model.StreamKindPublic})
+	if err != nil {
+		t.Fatalf("repair pinned room: %v", err)
+	}
+	if roomID != "!room" {
+		t.Fatalf("unexpected room id %q", roomID)
+	}
+	users, ok := powerLevels["users"].(map[string]any)
+	if !ok || users["@admin:example.com"] != float64(100) {
+		t.Fatalf("public admin was not restored: %v", powerLevels)
 	}
 }
 
