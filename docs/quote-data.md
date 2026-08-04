@@ -9,13 +9,15 @@ the Matrix host, and point Ansible at that exact file:
 
 ```yaml
 matrix_bot_text_a_day_quote_corpus_server_path: /matrix/shared/text-a-day/quotes-500k.csv
+# Optional: filename inside the bot data directory/container.
+matrix_bot_text_a_day_quote_corpus_filename: quotes-500k.csv
 ```
 
 `server_path` means path on target Matrix host. It is not a Docker path, a
 directory, or a glob. Role fails before installation when variable is empty,
 file is missing, file is not regular, or file has zero size. Role copies file
-to managed data directory and generated bot config reads it inside container at
-`/data/quotes-500k.csv`.
+to managed data directory using `matrix_bot_text_a_day_quote_corpus_filename`.
+Generated bot config reads it inside container at `/data/<filename>`.
 
 Expected CSV contains quote text and author columns. Existing parser accepts
 common names such as `quote`/`text` and `author`; retain source CSV unchanged
