@@ -2,6 +2,45 @@
 
 Use the dedicated text-a-day path when you want to inspect `text-a-day` locally without Matrix.
 
+## Canonical Local Layout
+
+With no `--config` flag, CLI uses:
+
+```text
+~/.config/text-a-day/config.yaml
+~/.config/text-a-day/quotes.csv
+~/.config/text-a-day/vocab.csv
+~/.config/text-a-day/known_words.txt
+~/.config/text-a-day/word_histogram.csv
+~/.config/text-a-day/dictionary.db
+~/.config/text-a-day/data/
+```
+
+`XDG_CONFIG_HOME` changes the base directory. For example, with
+`XDG_CONFIG_HOME=/srv/textaday-config`, files live under
+
+Generate config and inspect configured streams:
+
+```bash
+go run ./cmd/textaday -e
+go run ./cmd/textaday streams
+```
+
+The generated config points at canonical asset paths. Put files at those paths
+or provide another config with `--config /absolute/path/config.yaml`.
+
+Required assets depend on enabled streams:
+
+- `quotes.csv` required for enabled Quote of the Day stream.
+- `vocab.csv` required for enabled Word of the Day stream.
+- `dictionary.db` supplies word definitions, synonyms, etymology, and rhymes.
+- `known_words.txt` supplies excluded/known words and may be empty.
+- `word_histogram.csv` is optional familiarity data; missing file means no histogram bias.
+- `data/` stores runtime state, cache, and selection history; do not put source assets there.
+
+The CLI validates required source path configuration. It reports missing files
+when trying to generate content, rather than silently selecting another source.
+
 Commands:
 
 - `go run ./cmd/textaday help` shows the top-level help menu.

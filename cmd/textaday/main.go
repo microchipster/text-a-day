@@ -27,8 +27,9 @@ func main() {
 	var uninstall bool
 	var verbose bool
 
-	flag.StringVar(&configPath, "c", "config.yaml", "path to the bot config file")
-	flag.StringVar(&configPath, "config", "config.yaml", "path to the bot config file")
+	defaultConfigPath := config.DefaultConfigPath()
+	flag.StringVar(&configPath, "c", defaultConfigPath, "path to the bot config file")
+	flag.StringVar(&configPath, "config", defaultConfigPath, "path to the bot config file")
 	flag.StringVar(&registrationPath, "r", "registration.yaml", "path to the registration file")
 	flag.BoolVar(&exampleConfig, "e", false, "generate example config file and exit")
 	flag.BoolVar(&generateRegistration, "g", false, "generate registration file and exit")

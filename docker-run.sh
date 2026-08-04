@@ -27,23 +27,6 @@ fi
 
 mkdir -p "$DATA_DIR"
 
-seed_quote_corpus() {
-	if [[ -f "$DATA_DIR/quod/archive.csv" ]]; then
-		return
-	fi
-	for candidate in \
-		"$DATA_DIR/quote_of_the_day.csv" \
-		"$DATA_DIR/quote_of_the_day.txt" \
-		"$SCRIPT_DIR/data/quod/archive.csv" \
-		"$SCRIPT_DIR/quod/archive.csv" \
-		"/opt/textaday/quod/archive.csv"; do
-		if [[ -f "$candidate" ]]; then
-			mkdir -p "$DATA_DIR/quod"
-			cp "$candidate" "$DATA_DIR/quod/archive.csv"
-			return
-		fi
-	done
-}
 export TEXTADAY_DATA_DIR="$DATA_DIR"
 
 # Define functions.
@@ -60,7 +43,6 @@ function fixperms {
 
 if [[ ! -f "$DATA_DIR/config.yaml" ]]; then
 	$BINARY_NAME -c "$DATA_DIR/config.yaml" -e
-	seed_quote_corpus
 	echo "Didn't find a config file."
 	echo "Copied default config file to $DATA_DIR/config.yaml"
 	echo "Modify that config file to your liking."
@@ -72,11 +54,8 @@ if [[ "$DATA_DIR" == "/data" ]]; then
 	yq -I4 e -i '.data_dir = "/data"' "$DATA_DIR/config.yaml"
 fi
 
-seed_quote_corpus
-
 if [[ ! -f "$DATA_DIR/registration.yaml" ]]; then
 	$BINARY_NAME -g -c "$DATA_DIR/config.yaml" -r "$DATA_DIR/registration.yaml" || exit $?
-	seed_quote_corpus
 	echo "Didn't find a registration file."
 	echo "Generated one for you."
 	echo "See https://docs.mau.fi/bridges/general/registering-appservices.html on how to use it."

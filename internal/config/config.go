@@ -13,7 +13,6 @@ import (
 )
 
 const defaultDictionaryURL = "https://github.com/caarmen/poet-assistant/raw/48b9991fcb23c3b0e324198bf42e6d16d2b8fc88/app/src/main/assets/poet_assistant.db"
-const defaultQuoteCorpusPath = "quod/archive.csv"
 
 type Config struct {
 	DataDir                   string             `json:"data_dir"`
@@ -37,9 +36,9 @@ type Config struct {
 }
 
 func Default() Config {
-	fixtures := fixturesBase()
+	configDir := DefaultConfigDir()
 	return Config{
-		DataDir:          "data",
+		DataDir:          filepath.Join(configDir, "data"),
 		Timezone:         "UTC",
 		ManagementRoom:   "textaday-management",
 		SharedSpaceName:  "textaday-daily-streams",
@@ -62,7 +61,7 @@ func Default() Config {
 				Enabled:   model.BoolPtr(true),
 				Room:      model.RoomSpec{Name: "Quote of the Day", Topic: "Daily quote with quality filtering", Kind: string(model.StreamKindPublic)},
 				Schedule:  model.ScheduleSpec{DailyAt: "09:15", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "quote_text", Path: defaultQuoteCorpusPath},
+				Source:    model.SourceSpec{Kind: "quote_text", Path: filepath.Join(configDir, "quotes.csv")},
 				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
 			},
 			{
@@ -72,11 +71,27 @@ func Default() Config {
 				Enabled:   model.BoolPtr(true),
 				Room:      model.RoomSpec{Name: "Word of the Day", Topic: "Daily vocab word, meaning, and sentence", Kind: string(model.StreamKindPublic)},
 				Schedule:  model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
-				Source:    model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join(fixtures, "vocab.csv"), KnownWordsPath: filepath.Join(fixtures, "known_words.txt"), ExcludedPath: filepath.Join(fixtures, "known_words.txt"), DictionaryPath: defaultDictionaryURL, RhymePath: defaultDictionaryURL, WeightBias: 1.0},
+				Source:    model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join(configDir, "vocab.csv"), KnownWordsPath: filepath.Join(configDir, "known_words.txt"), ExcludedPath: filepath.Join(configDir, "known_words.txt"), HistogramPath: filepath.Join(configDir, "word_histogram.csv"), DictionaryPath: filepath.Join(configDir, "dictionary.db"), RhymePath: filepath.Join(configDir, "dictionary.db"), WeightBias: 1.0},
 				Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128},
 			},
 		},
 	}
+}
+
+// DefaultConfigDir returns canonical local CLI storage. XDG_CONFIG_HOME is
+// respected by os.UserConfigDir, so Unix users normally get ~/.config.
+func DefaultConfigDir() string {
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "text-a-day")
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".config", "text-a-day")
+	}
+	return filepath.Join(".", ".config", "text-a-day")
+}
+
+func DefaultConfigPath() string {
+	return filepath.Join(DefaultConfigDir(), "config.yaml")
 }
 
 func fixturesBase() string {
@@ -179,6 +194,14 @@ func (c Config) Validate() error {
 		if stream.Schedule.DailyAt == "" {
 			return fmt.Errorf("stream %q missing daily_at schedule", stream.ID)
 		}
+		if stream.Enabled == nil || *stream.Enabled {
+			switch strings.ToLower(strings.TrimSpace(stream.Source.Kind)) {
+			case "csv", "quote_csv", "quote", "quote_text", "quote_plaintext", "vocab_csv", "vocab":
+				if strings.TrimSpace(stream.Source.Path) == "" && strings.TrimSpace(stream.Source.URL) == "" {
+					return fmt.Errorf("stream %q requires source path or URL", stream.ID)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -213,8 +236,8 @@ func migrateQuoteCorpus(cfg *Config) {
 		if cfg.Streams[i].Source.Kind == "quote_csv" || cfg.Streams[i].Source.Kind == "quote" || cfg.Streams[i].Source.Kind == "csv" {
 			cfg.Streams[i].Source.Kind = "quote_text"
 		}
-		if cfg.Streams[i].Source.Path == "" || cfg.Streams[i].Source.Path == "quote_of_the_day.csv" {
-			cfg.Streams[i].Source.Path = defaultQuoteCorpusPath
+		if cfg.Streams[i].Source.Path == "quote_of_the_day.csv" {
+			cfg.Streams[i].Source.Path = ""
 		}
 	}
 }

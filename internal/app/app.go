@@ -548,7 +548,13 @@ func (s *Service) sourceFor(spec model.StreamSpec) (feeds.Source, error) {
 		source = &feeds.StaticSource{Spec: spec.Source}
 	case "csv", "quote_csv", "quote", "quote_text", "quote_plaintext", "vocab_csv", "vocab":
 		if normalizeKind(spec.Source.Kind) == "quote_text" || normalizeKind(spec.Source.Kind) == "quote_plaintext" {
-			spec.Source.Path = s.resolveDataPath(spec.Source.Path, "quod/archive.csv")
+			if strings.TrimSpace(spec.Source.Path) == "" && strings.TrimSpace(spec.Source.URL) == "" {
+				return nil, fmt.Errorf("quote stream %q requires source path or URL", spec.ID)
+			}
+			if strings.TrimSpace(spec.Source.Path) == "" {
+				spec.Source.Path = spec.Source.URL
+			}
+			spec.Source.Path = s.resolveDataPath(spec.Source.Path, "")
 			source = &feeds.QuoteSource{Spec: spec.Source}
 			break
 		}

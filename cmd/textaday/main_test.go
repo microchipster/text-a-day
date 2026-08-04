@@ -3,11 +3,13 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"textaday/internal/config"
 )
 
 func TestRootHelpMentionsCompletionAndTextADay(t *testing.T) {
 	help := rootHelp()
-	for _, want := range []string{"completion", "list", "text-a-day", "next"} {
+	for _, want := range []string{"completion", "list", "text-a-day", "next", config.DefaultConfigPath()} {
 		if !strings.Contains(help, want) {
 			t.Fatalf("root help missing %q: %s", want, help)
 		}

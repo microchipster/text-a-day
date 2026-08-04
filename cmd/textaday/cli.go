@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"textaday/internal/config"
 )
 
 var rootCommands = []struct {
@@ -32,7 +34,7 @@ func rootHelp() string {
 		"  textaday text-a-day <inspect|render|fetch|cache|clear-cache> [date]",
 		"",
 		"Flags:",
-		"  -c, -config string   path to the bot config file (default \"config.yaml\")",
+		fmt.Sprintf("  -c, -config string   path to the bot config file (default %q)", config.DefaultConfigPath()),
 		"  -r string            path to the registration file (default \"registration.yaml\")",
 		"  -e                   generate example config file and exit",
 		"  -g                   generate registration file and exit",

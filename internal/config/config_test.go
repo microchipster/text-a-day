@@ -9,6 +9,7 @@ import (
 
 func TestSaveLoadPreservesPinnedRoomID(t *testing.T) {
 	cfg := Default()
+	cfg.Streams[1].Source.Path = "quotes.csv"
 	cfg.Streams[0].Room.RoomID = "!pinned:example.com"
 	path := filepath.Join(t.TempDir(), "textaday.json")
 	if err := cfg.Validate(); err != nil {
@@ -29,12 +30,19 @@ func TestSaveLoadPreservesPinnedRoomID(t *testing.T) {
 	}
 }
 
-func TestDefaultWordStreamUsesFrozenDictionaryURL(t *testing.T) {
+func TestDefaultUsesCanonicalLocalPaths(t *testing.T) {
 	cfg := Default()
+	configDir := DefaultConfigDir()
+	if cfg.DataDir != filepath.Join(configDir, "data") {
+		t.Fatalf("unexpected default data directory %q", cfg.DataDir)
+	}
 	for _, stream := range cfg.Streams {
+		if stream.ID == "quote-of-the-day" && stream.Source.Path != filepath.Join(configDir, "quotes.csv") {
+			t.Fatalf("unexpected quote path %q", stream.Source.Path)
+		}
 		if stream.ID == "word-of-the-day" {
-			if stream.Source.DictionaryPath != defaultDictionaryURL || stream.Source.RhymePath != defaultDictionaryURL {
-				t.Fatalf("word stream is not wired to the frozen dictionary URL: %+v", stream.Source)
+			if stream.Source.Path != filepath.Join(configDir, "vocab.csv") || stream.Source.DictionaryPath != filepath.Join(configDir, "dictionary.db") || stream.Source.HistogramPath != filepath.Join(configDir, "word_histogram.csv") {
+				t.Fatalf("word stream is not wired to canonical local paths: %+v", stream.Source)
 			}
 			return
 		}
