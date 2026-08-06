@@ -9,7 +9,7 @@ import (
 )
 
 type RoomManager interface {
-	EnsureSpace(ctx context.Context, name string) (string, error)
+	EnsureSpace(ctx context.Context, name, displayName string) (string, error)
 	EnsureRoom(ctx context.Context, spec model.StreamSpec) (string, error)
 	AddRoomToSpace(ctx context.Context, spaceID, roomID string) error
 	RemoveRoomFromSpace(ctx context.Context, spaceID, roomID string) error
@@ -42,7 +42,7 @@ func NewMemoryPoster() *MemoryPoster {
 	return &MemoryPoster{space: map[string]string{}, room: map[string]string{}}
 }
 
-func (p *MemoryPoster) EnsureSpace(_ context.Context, name string) (string, error) {
+func (p *MemoryPoster) EnsureSpace(_ context.Context, name, _ string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if id, ok := p.space[name]; ok {

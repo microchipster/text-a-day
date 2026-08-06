@@ -233,21 +233,34 @@ func (p *MatrixPoster) Close() error {
 	return nil
 }
 
-func (p *MatrixPoster) EnsureSpace(ctx context.Context, name string) (string, error) {
+func (p *MatrixPoster) EnsureSpace(ctx context.Context, name, displayName string) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("space name is required")
+	}
+	if displayName == "" {
+		displayName = name
 	}
 	p.mu.Lock()
 	if id, ok := p.spaceIDs[name]; ok {
 		p.mu.Unlock()
-		if err := p.reconcilePublicRoom(ctx, id, p.publicAlias("space-"+name)); err != nil {
+		if err := p.reconcilePublicSpace(ctx, id, p.publicAlias("space-"+name), displayName); err != nil {
 			return "", err
 		}
 		return id, nil
 	}
 	p.mu.Unlock()
 	alias := p.publicAlias("space-" + name)
-	roomID, err := p.client.CreateRoom(ctx, p.publicRoomRequest(name, "m.space", publicAliasLocalpart(alias)))
+	if resolved, err := p.client.ResolveAlias(ctx, alias); err == nil {
+		roomID := resolved.RoomID.String()
+		p.mu.Lock()
+		p.spaceIDs[name] = roomID
+		p.mu.Unlock()
+		if err := p.reconcilePublicSpace(ctx, roomID, alias, displayName); err != nil {
+			return "", err
+		}
+		return roomID, nil
+	}
+	roomID, err := p.client.CreateRoom(ctx, p.publicRoomRequest(displayName, "m.space", publicAliasLocalpart(alias)))
 	if err != nil {
 		return "", err
 	}
@@ -260,11 +273,24 @@ func (p *MatrixPoster) EnsureSpace(ctx context.Context, name string) (string, er
 	return roomID.RoomID.String(), nil
 }
 
-func (p *MatrixPoster) ReconcilePublicSpace(ctx context.Context, roomID, name string) error {
+func (p *MatrixPoster) ReconcilePublicSpace(ctx context.Context, roomID, name, displayName string) error {
 	if roomID == "" || name == "" {
 		return fmt.Errorf("public space id and name are required")
 	}
-	return p.reconcilePublicRoom(ctx, roomID, p.publicAlias("space-"+name))
+	if displayName == "" {
+		displayName = name
+	}
+	return p.reconcilePublicSpace(ctx, roomID, p.publicAlias("space-"+name), displayName)
+}
+
+func (p *MatrixPoster) reconcilePublicSpace(ctx context.Context, roomID string, alias id.RoomAlias, displayName string) error {
+	if err := p.reconcilePublicRoom(ctx, roomID, alias); err != nil {
+		return err
+	}
+	if _, err := p.client.SendStateEvent(ctx, id.RoomID(roomID), event.StateRoomName, "", &event.RoomNameEventContent{Name: displayName}); err != nil {
+		return fmt.Errorf("set public space name: %w", err)
+	}
+	return nil
 }
 
 func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (string, error) {

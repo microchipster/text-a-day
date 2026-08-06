@@ -125,7 +125,7 @@ func TestMatrixPosterCreatesPublicSpace(t *testing.T) {
 	}
 	poster.client.Client = server.Client()
 	poster.SetPublicAdminUserIDs([]string{"@admin:example.com"})
-	spaceID, err := poster.EnsureSpace(context.Background(), "Text A Day")
+	spaceID, err := poster.EnsureSpace(context.Background(), "textaday-daily-streams", "Text a day")
 	if err != nil {
 		t.Fatalf("ensure space: %v", err)
 	}
@@ -139,7 +139,10 @@ func TestMatrixPosterCreatesPublicSpace(t *testing.T) {
 	if !ok || creation["type"] != "m.space" {
 		t.Fatalf("unexpected space creation content: %v", gotBody["creation_content"])
 	}
-	if gotBody["room_alias_name"] != "space-text-a-day" {
+	if gotBody["name"] != "Text a day" {
+		t.Fatalf("unexpected space display name: %v", gotBody["name"])
+	}
+	if gotBody["room_alias_name"] != "space-textaday-daily-streams" {
 		t.Fatalf("unexpected space alias: %v", gotBody["room_alias_name"])
 	}
 }

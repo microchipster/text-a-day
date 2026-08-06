@@ -151,6 +151,7 @@ func (s *Service) ensureAdminDMRooms(ctx context.Context) error {
 		return fmt.Errorf("matrix poster does not support DM room registration")
 	}
 	botUserID := strings.TrimSpace(s.config.MatrixUserID)
+	adminUserIDs := make([]string, 0, len(s.config.MatrixPublicAdminUserIDs))
 	seen := make(map[string]struct{}, len(s.config.MatrixPublicAdminUserIDs))
 	for _, configuredUserID := range s.config.MatrixPublicAdminUserIDs {
 		userID := strings.TrimSpace(configuredUserID)
@@ -161,6 +162,26 @@ func (s *Service) ensureAdminDMRooms(ctx context.Context) error {
 			continue
 		}
 		seen[userID] = struct{}{}
+		adminUserIDs = append(adminUserIDs, userID)
+	}
+	if len(adminUserIDs) == 0 {
+		return nil
+	}
+
+	spaceID, err := s.poster.EnsureSpace(ctx, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName)
+	if err != nil {
+		return fmt.Errorf("ensure shared space for admin onboarding: %w", err)
+	}
+	for _, userID := range adminUserIDs {
+		inSpace, err := s.poster.UserInRoom(ctx, spaceID, userID)
+		if err != nil {
+			return fmt.Errorf("check admin %s in shared space: %w", userID, err)
+		}
+		if !inSpace {
+			if err := s.poster.InviteUserToSpace(ctx, spaceID, userID); err != nil {
+				return fmt.Errorf("invite admin %s to shared space: %w", userID, err)
+			}
+		}
 		if room, ok := s.store.DMRoom(userID); ok && strings.TrimSpace(room.RoomID) != "" {
 			registry.RegisterDMRoom(room.RoomID, userID)
 			continue
@@ -423,14 +444,14 @@ func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string
 			}
 			spaceID := spec.Room.SpaceID
 			if spaceID == "" {
-				spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName)
+				spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName)
 				if err != nil {
 					return "", err
 				}
 			} else if reconciler, ok := s.poster.(interface {
-				ReconcilePublicSpace(context.Context, string, string) error
+				ReconcilePublicSpace(context.Context, string, string, string) error
 			}); ok {
-				if err := reconciler.ReconcilePublicSpace(ctx, spaceID, s.config.SharedSpaceName); err != nil {
+				if err := reconciler.ReconcilePublicSpace(ctx, spaceID, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName); err != nil {
 					return "", err
 				}
 			}
@@ -455,14 +476,14 @@ func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string
 			}
 			spaceID := room.SpaceID
 			if spaceID == "" {
-				spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName)
+				spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName)
 				if err != nil {
 					return "", err
 				}
 			} else if reconciler, ok := s.poster.(interface {
-				ReconcilePublicSpace(context.Context, string, string) error
+				ReconcilePublicSpace(context.Context, string, string, string) error
 			}); ok {
-				if err := reconciler.ReconcilePublicSpace(ctx, spaceID, s.config.SharedSpaceName); err != nil {
+				if err := reconciler.ReconcilePublicSpace(ctx, spaceID, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName); err != nil {
 					return "", err
 				}
 			}
@@ -483,14 +504,14 @@ func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string
 	spaceID := spec.Room.SpaceID
 	if spec.Kind == model.StreamKindPublic {
 		if spaceID == "" {
-			spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName)
+			spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName)
 			if err != nil {
 				return "", err
 			}
 		} else if reconciler, ok := s.poster.(interface {
-			ReconcilePublicSpace(context.Context, string, string) error
+			ReconcilePublicSpace(context.Context, string, string, string) error
 		}); ok {
-			if err := reconciler.ReconcilePublicSpace(ctx, spaceID, s.config.SharedSpaceName); err != nil {
+			if err := reconciler.ReconcilePublicSpace(ctx, spaceID, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName); err != nil {
 				return "", err
 			}
 		}

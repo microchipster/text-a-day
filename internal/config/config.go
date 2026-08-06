@@ -19,6 +19,7 @@ type Config struct {
 	Timezone                  string             `json:"timezone"`
 	ManagementRoom            string             `json:"management_room"`
 	SharedSpaceName           string             `json:"shared_space_name"`
+	SharedSpaceDisplayName    string             `json:"shared_space_display_name"`
 	DefaultDailyTime          string             `json:"default_daily_time"`
 	MatrixHomeserver          string             `json:"matrix_homeserver"`
 	MatrixAccessToken         string             `json:"matrix_access_token"`
@@ -38,11 +39,12 @@ type Config struct {
 func Default() Config {
 	configDir := DefaultConfigDir()
 	return Config{
-		DataDir:          filepath.Join(configDir, "data"),
-		Timezone:         "UTC",
-		ManagementRoom:   "textaday-management",
-		SharedSpaceName:  "textaday-daily-streams",
-		DefaultDailyTime: "09:00",
+		DataDir:                filepath.Join(configDir, "data"),
+		Timezone:               "UTC",
+		ManagementRoom:         "textaday-management",
+		SharedSpaceName:        "textaday-daily-streams",
+		SharedSpaceDisplayName: "Text a day",
+		DefaultDailyTime:       "09:00",
 		Streams: []model.StreamSpec{
 			{
 				ID:        "text-a-day",
@@ -133,6 +135,9 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.SharedSpaceName == "" {
 		cfg.SharedSpaceName = "textaday-daily-streams"
+	}
+	if cfg.SharedSpaceDisplayName == "" {
+		cfg.SharedSpaceDisplayName = "Text a day"
 	}
 	if cfg.DefaultDailyTime == "" {
 		cfg.DefaultDailyTime = "09:00"
