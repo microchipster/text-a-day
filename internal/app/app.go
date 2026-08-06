@@ -138,6 +138,7 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 
 func (s *Service) ensureAdminDMRooms(ctx context.Context) error {
 	if !s.config.MatrixEnabled() {
+		s.logger.Printf("admin onboarding skipped: Matrix integration is disabled")
 		return nil
 	}
 	manager, ok := s.poster.(interface {
@@ -165,6 +166,7 @@ func (s *Service) ensureAdminDMRooms(ctx context.Context) error {
 		adminUserIDs = append(adminUserIDs, userID)
 	}
 	if len(adminUserIDs) == 0 {
+		s.logger.Printf("admin onboarding skipped: no human administrators configured (public admin count: %d)", len(s.config.MatrixPublicAdminUserIDs))
 		return nil
 	}
 
@@ -172,23 +174,30 @@ func (s *Service) ensureAdminDMRooms(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("ensure shared space for admin onboarding: %w", err)
 	}
+	s.logger.Printf("admin onboarding: shared space %q is %s; administrators: %s", s.config.SharedSpaceDisplayName, spaceID, strings.Join(adminUserIDs, ", "))
 	for _, userID := range adminUserIDs {
 		inSpace, err := s.poster.UserInRoom(ctx, spaceID, userID)
 		if err != nil {
 			return fmt.Errorf("check admin %s in shared space: %w", userID, err)
 		}
 		if !inSpace {
+			s.logger.Printf("admin onboarding: inviting %s to shared space %s", userID, spaceID)
 			if err := s.poster.InviteUserToSpace(ctx, spaceID, userID); err != nil {
 				return fmt.Errorf("invite admin %s to shared space: %w", userID, err)
 			}
+		} else {
+			s.logger.Printf("admin onboarding: %s already joined shared space %s", userID, spaceID)
 		}
 		if room, ok := s.store.DMRoom(userID); ok && strings.TrimSpace(room.RoomID) != "" {
 			registry.RegisterDMRoom(room.RoomID, userID)
+			s.logger.Printf("admin onboarding: reusing DM %s for %s", room.RoomID, userID)
 			continue
 		}
-		if _, err := manager.EnsureDMRoom(ctx, userID); err != nil {
+		roomID, err := manager.EnsureDMRoom(ctx, userID)
+		if err != nil {
 			return fmt.Errorf("create admin DM for %s: %w", userID, err)
 		}
+		s.logger.Printf("admin onboarding: created DM %s for %s", roomID, userID)
 	}
 	return nil
 }

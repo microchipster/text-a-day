@@ -49,3 +49,29 @@ func TestDefaultUsesCanonicalLocalPaths(t *testing.T) {
 	}
 	t.Fatal("default word stream missing")
 }
+
+func TestValidateRequiresFullMatrixAdminIDs(t *testing.T) {
+	cfg := Default()
+	cfg.MatrixHomeserver = "https://matrix.example.com"
+	cfg.MatrixAccessToken = "token"
+	cfg.MatrixUserID = "@textaday:example.com"
+	cfg.MatrixCryptoPickleKey = "pickle-key"
+	cfg.MatrixPublicAdminUserIDs = []string{"alice"}
+
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected invalid Matrix administrator ID to fail validation")
+	}
+}
+
+func TestValidateAcceptsFullMatrixAdminIDs(t *testing.T) {
+	cfg := Default()
+	cfg.MatrixHomeserver = "https://matrix.example.com"
+	cfg.MatrixAccessToken = "token"
+	cfg.MatrixUserID = "@textaday:example.com"
+	cfg.MatrixCryptoPickleKey = "pickle-key"
+	cfg.MatrixPublicAdminUserIDs = []string{"@alice:example.com"}
+
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate full Matrix administrator ID: %v", err)
+	}
+}

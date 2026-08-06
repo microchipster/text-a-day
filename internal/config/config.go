@@ -183,6 +183,12 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(c.MatrixCryptoPickleKey) == "" {
 			return errors.New("matrix crypto pickle key must be configured when Matrix is enabled")
 		}
+		for _, userID := range c.MatrixPublicAdminUserIDs {
+			userID = strings.TrimSpace(userID)
+			if userID == "" || !strings.HasPrefix(userID, "@") || !strings.Contains(userID, ":") {
+				return fmt.Errorf("matrix public admin user ID %q must be a full Matrix ID such as @alice:example.com", userID)
+			}
+		}
 	}
 	seen := map[string]struct{}{}
 	for _, stream := range c.Streams {
