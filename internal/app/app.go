@@ -109,6 +109,9 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 	if matrixPoster, ok := svc.poster.(interface{ SetPublicAdminUserIDs([]string) }); ok {
 		matrixPoster.SetPublicAdminUserIDs(cfg.MatrixPublicAdminUserIDs)
 	}
+	if matrixPoster, ok := svc.poster.(interface{ SetDMAdminUserIDs([]string) }); ok {
+		matrixPoster.SetDMAdminUserIDs(cfg.MatrixPublicAdminUserIDs)
+	}
 	if matrixPoster, ok := svc.poster.(interface{ SetDMRoomHandler(func(string, string)) }); ok {
 		matrixPoster.SetDMRoomHandler(func(roomID, userID string) {
 			_ = svc.store.SetDMRoom(model.DMRoomState{RoomID: roomID, UserID: userID, CreatedAt: time.Now().UTC()})
@@ -124,10 +127,49 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 			return nil, err
 		}
 	}
+	if err := svc.ensureAdminDMRooms(ctx); err != nil {
+		return nil, err
+	}
 	if err := svc.registerConfiguredStreams(ctx); err != nil {
 		return nil, err
 	}
 	return svc, nil
+}
+
+func (s *Service) ensureAdminDMRooms(ctx context.Context) error {
+	if !s.config.MatrixEnabled() {
+		return nil
+	}
+	manager, ok := s.poster.(interface {
+		EnsureDMRoom(context.Context, string) (string, error)
+	})
+	if !ok {
+		return fmt.Errorf("matrix poster does not support admin DMs")
+	}
+	registry, ok := s.poster.(poster.DMRoomRegistry)
+	if !ok {
+		return fmt.Errorf("matrix poster does not support DM room registration")
+	}
+	botUserID := strings.TrimSpace(s.config.MatrixUserID)
+	seen := make(map[string]struct{}, len(s.config.MatrixPublicAdminUserIDs))
+	for _, configuredUserID := range s.config.MatrixPublicAdminUserIDs {
+		userID := strings.TrimSpace(configuredUserID)
+		if userID == "" || userID == botUserID {
+			continue
+		}
+		if _, ok := seen[userID]; ok {
+			continue
+		}
+		seen[userID] = struct{}{}
+		if room, ok := s.store.DMRoom(userID); ok && strings.TrimSpace(room.RoomID) != "" {
+			registry.RegisterDMRoom(room.RoomID, userID)
+			continue
+		}
+		if _, err := manager.EnsureDMRoom(ctx, userID); err != nil {
+			return fmt.Errorf("create admin DM for %s: %w", userID, err)
+		}
+	}
+	return nil
 }
 
 func (s *Service) registerConfiguredStreams(ctx context.Context) error {

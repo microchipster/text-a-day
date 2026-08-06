@@ -222,3 +222,58 @@ func TestMatrixPosterHandlesManagementCommand(t *testing.T) {
 		t.Fatalf("unexpected body: %v", gotBody)
 	}
 }
+
+func TestMatrixPosterRoutesAdminDMToManagementHandler(t *testing.T) {
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/rooms/") && strings.Contains(r.URL.Path, "/send/m.room.message/"):
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
+			bodies = append(bodies, body["body"].(string))
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$event"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	var managementCalls, privateCalls int
+	poster.SetCommandHandler(func(context.Context, string) (string, error) {
+		managementCalls++
+		return "management", nil
+	})
+	poster.SetDMCommandHandler(func(context.Context, string, string) (string, error) {
+		privateCalls++
+		return "private", nil
+	})
+	poster.SetDMAdminUserIDs([]string{" @admin:example.com "})
+	poster.RegisterDMRoom("!admin", "@admin:example.com")
+	poster.RegisterDMRoom("!user", "@user:example.com")
+
+	for roomID, userID := range map[id.RoomID]id.UserID{
+		"!admin": "@admin:example.com",
+		"!user":  "@user:example.com",
+	} {
+		poster.handleMessageEvent(context.Background(), &event.Event{
+			RoomID:  roomID,
+			Sender:  userID,
+			Type:    event.EventMessage,
+			Content: event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgText, Body: "help"}},
+		})
+	}
+	if managementCalls != 1 || privateCalls != 1 {
+		t.Fatalf("unexpected handler calls: management=%d private=%d", managementCalls, privateCalls)
+	}
+	if len(bodies) != 2 || bodies[0] == bodies[1] {
+		t.Fatalf("unexpected replies: %v", bodies)
+	}
+}

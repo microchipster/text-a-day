@@ -49,6 +49,7 @@ func (p *MatrixPoster) EnsureDMRoom(context.Context, string) (string, error) {
 func (p *MatrixPoster) RegisterDMRoom(string, string)                              {}
 func (p *MatrixPoster) SetDMRoomHandler(func(string, string))                      {}
 func (p *MatrixPoster) SetPublicAdminUserIDs([]string)                             {}
+func (p *MatrixPoster) SetDMAdminUserIDs([]string)                                 {}
 func (p *MatrixPoster) ReconcilePublicSpace(context.Context, string, string) error { return nil }
 func (p *MatrixPoster) Post(context.Context, model.Post) error {
 	return fmt.Errorf("matrix support not built in")

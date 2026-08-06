@@ -42,6 +42,7 @@ type MatrixPoster struct {
 	dmHandler      func(context.Context, string, string) (string, error)
 	dmRoomHandler  func(string, string)
 	publicAdmins   []id.UserID
+	dmAdmins       map[id.UserID]struct{}
 
 	mu          sync.Mutex
 	roomNames   map[id.RoomID]string
@@ -149,6 +150,7 @@ func NewMatrixPoster(ctx context.Context, homeserver, accessToken, userID, pickl
 		spaceIDs:       map[string]string{},
 		roomIDs:        map[string]string{},
 		dmUsers:        map[id.RoomID]string{},
+		dmAdmins:       map[id.UserID]struct{}{},
 	}
 
 	return poster, nil
@@ -414,6 +416,18 @@ func (p *MatrixPoster) SetPublicAdminUserIDs(userIDs []string) {
 	}
 }
 
+func (p *MatrixPoster) SetDMAdminUserIDs(userIDs []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dmAdmins = make(map[id.UserID]struct{}, len(userIDs))
+	for _, userID := range userIDs {
+		userID = strings.TrimSpace(userID)
+		if userID != "" {
+			p.dmAdmins[id.UserID(userID)] = struct{}{}
+		}
+	}
+}
+
 func (p *MatrixPoster) publicRoomRequest(name, creationType, alias string) *mautrix.ReqCreateRoom {
 	return &mautrix.ReqCreateRoom{Name: name, Topic: name, Visibility: "public", RoomAliasName: alias, Preset: "public_chat", CreationContent: map[string]any{"type": creationType}, PowerLevelOverride: p.publicPowerLevels()}
 }
@@ -610,8 +624,14 @@ func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event)
 	handler := p.commandHandler
 	dmHandler := p.dmHandler
 	dmUser, isDM := p.dmUsers[evt.RoomID]
+	_, isDMAdmin := p.dmAdmins[id.UserID(dmUser)]
 	p.mu.Unlock()
 	if p.matchesManagementRoom(evt.RoomID) && handler != nil {
+		output, err := handler(ctx, body)
+		p.sendCommandReply(ctx, evt.RoomID, output, err)
+		return
+	}
+	if isDMAdmin && handler != nil {
 		output, err := handler(ctx, body)
 		p.sendCommandReply(ctx, evt.RoomID, output, err)
 		return
