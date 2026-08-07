@@ -124,7 +124,7 @@ func TestMatrixPosterCreatesPublicSpace(t *testing.T) {
 		t.Fatalf("new poster: %v", err)
 	}
 	poster.client.Client = server.Client()
-	poster.SetPublicAdminUserIDs([]string{"@admin:example.com"})
+	poster.SetPublicAdminUserIDs([]string{"@bot:example.com", "@admin:example.com"})
 	spaceID, err := poster.EnsureSpace(context.Background(), "textaday-daily-streams", "Text a day")
 	if err != nil {
 		t.Fatalf("ensure space: %v", err)
@@ -226,7 +226,7 @@ func TestMatrixPosterRepairsPinnedPublicRoom(t *testing.T) {
 		t.Fatalf("new poster: %v", err)
 	}
 	poster.client.Client = server.Client()
-	poster.SetPublicAdminUserIDs([]string{"@admin:example.com"})
+	poster.SetPublicAdminUserIDs([]string{"@bot:example.com", "@admin:example.com"})
 	roomID, err := poster.EnsureRoom(context.Background(), model.StreamSpec{ID: "Pinned Room", Room: model.RoomSpec{RoomID: "!room", Name: "Room"}, Kind: model.StreamKindPublic})
 	if err != nil {
 		t.Fatalf("repair pinned room: %v", err)
@@ -237,6 +237,9 @@ func TestMatrixPosterRepairsPinnedPublicRoom(t *testing.T) {
 	users, ok := powerLevels["users"].(map[string]any)
 	if !ok || users["@admin:example.com"] != float64(100) {
 		t.Fatalf("public admin was not restored: %v", powerLevels)
+	}
+	if _, ok := users["@bot:example.com"]; ok {
+		t.Fatalf("room creator must not be included in public admins: %v", powerLevels)
 	}
 }
 

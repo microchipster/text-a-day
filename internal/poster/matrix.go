@@ -416,7 +416,13 @@ func (p *MatrixPoster) reconcilePublicRoom(ctx context.Context, roomID string, a
 	}
 
 	p.mu.Lock()
-	admins := append([]id.UserID(nil), p.publicAdmins...)
+	admins := make([]id.UserID, 0, len(p.publicAdmins))
+	for _, admin := range p.publicAdmins {
+		// Matrix assigns creator power automatically and rejects creator in users.
+		if admin != p.client.UserID {
+			admins = append(admins, admin)
+		}
+	}
 	p.mu.Unlock()
 	if len(admins) == 0 {
 		return nil
