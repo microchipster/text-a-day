@@ -9,7 +9,10 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -91,6 +94,24 @@ func TestMatrixPosterCreatesRoom(t *testing.T) {
 	if !ok || creation["type"] != "m.room" {
 		t.Fatalf("unexpected creation content: %v", gotBody["creation_content"])
 	}
+	initialState, ok := gotBody["initial_state"].([]any)
+	if !ok {
+		t.Fatalf("missing initial state: %v", gotBody["initial_state"])
+	}
+	var historyVisibility string
+	for _, rawEvent := range initialState {
+		stateEvent, ok := rawEvent.(map[string]any)
+		if !ok || stateEvent["type"] != "m.room.history_visibility" {
+			continue
+		}
+		content, ok := stateEvent["content"].(map[string]any)
+		if ok {
+			historyVisibility, _ = content["history_visibility"].(string)
+		}
+	}
+	if historyVisibility != "shared" {
+		t.Fatalf("unexpected history visibility: %q", historyVisibility)
+	}
 	levels, ok := gotBody["power_level_content_override"].(map[string]any)
 	if !ok {
 		t.Fatalf("missing power-level override: %v", gotBody)
@@ -98,6 +119,88 @@ func TestMatrixPosterCreatesRoom(t *testing.T) {
 	users, ok := levels["users"].(map[string]any)
 	if !ok || users["@admin:example.com"] != float64(100) {
 		t.Fatalf("unexpected public admins: %v", levels["users"])
+	}
+}
+
+func TestMatrixPosterAdoptsExistingPublicRoomAlias(t *testing.T) {
+	var created bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/directory/room/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!existing-room"})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/state/m.room.canonical_alias/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$alias"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.encryption/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"algorithm": "m.megolm.v1.aes-sha2"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.history_visibility/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"history_visibility": "shared"})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/createRoom":
+			created = true
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!unexpected-room"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+
+	roomID, err := poster.EnsureRoom(context.Background(), model.StreamSpec{ID: "stream", Room: model.RoomSpec{Name: "Room"}, Kind: model.StreamKindPublic})
+	if err != nil {
+		t.Fatalf("ensure room: %v", err)
+	}
+	if roomID != "!existing-room" {
+		t.Fatalf("unexpected adopted room ID %q", roomID)
+	}
+	if created {
+		t.Fatal("created duplicate room despite existing public alias")
+	}
+}
+
+func TestMatrixPosterReplacesStalePublicRoom(t *testing.T) {
+	var deletedAlias, createdRoom bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/directory/room/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!stale-room"})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/state/m.room.canonical_alias/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$alias"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.power_levels/"):
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"errcode": "M_NOT_FOUND", "error": "Event not found"})
+		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/directory/room/"):
+			deletedAlias = true
+			_ = json.NewEncoder(w).Encode(map[string]string{})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/createRoom":
+			createdRoom = true
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!new-room"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	poster.SetPublicAdminUserIDs([]string{"@bot:example.com", "@admin:example.com"})
+
+	roomID, err := poster.EnsureRoom(context.Background(), model.StreamSpec{ID: "stream", Room: model.RoomSpec{Name: "Room"}, Kind: model.StreamKindPublic})
+	if err != nil {
+		t.Fatalf("ensure room: %v", err)
+	}
+	if roomID != "!new-room" || !deletedAlias || !createdRoom {
+		t.Fatalf("stale room was not replaced: id=%q deleted_alias=%v created_room=%v", roomID, deletedAlias, createdRoom)
 	}
 }
 
@@ -199,6 +302,7 @@ func TestMatrixPosterReplacesStalePublicSpace(t *testing.T) {
 
 func TestMatrixPosterRepairsPinnedPublicRoom(t *testing.T) {
 	var powerLevels map[string]any
+	var historyVisibilityChanged bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
@@ -214,6 +318,13 @@ func TestMatrixPosterRepairsPinnedPublicRoom(t *testing.T) {
 				t.Fatalf("decode power levels: %v", err)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$levels"})
+		case strings.Contains(r.URL.Path, "/state/m.room.encryption/") && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]string{"algorithm": "m.megolm.v1.aes-sha2"})
+		case strings.Contains(r.URL.Path, "/state/m.room.history_visibility/") && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]string{"history_visibility": "joined"})
+		case strings.Contains(r.URL.Path, "/state/m.room.history_visibility/") && r.Method == http.MethodPut:
+			historyVisibilityChanged = true
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$history"})
 		case strings.Contains(r.URL.Path, "/state/m.room.canonical_alias/") && r.Method == http.MethodPut:
 			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$alias"})
 		default:
@@ -241,6 +352,9 @@ func TestMatrixPosterRepairsPinnedPublicRoom(t *testing.T) {
 	if _, ok := users["@bot:example.com"]; ok {
 		t.Fatalf("room creator must not be included in public admins: %v", powerLevels)
 	}
+	if historyVisibilityChanged {
+		t.Fatal("stricter room history visibility was overwritten")
+	}
 }
 
 func TestMatrixPosterHandlesManagementCommand(t *testing.T) {
@@ -264,18 +378,188 @@ func TestMatrixPosterHandlesManagementCommand(t *testing.T) {
 		t.Fatalf("new poster: %v", err)
 	}
 	poster.client.Client = server.Client()
+	poster.SetPublicAdminUserIDs([]string{"@admin:example.com"})
 	poster.SetCommandHandler(func(context.Context, string) (string, error) {
 		return "help output", nil
 	})
 	poster.handleRoomNameEvent(context.Background(), &event.Event{RoomID: id.RoomID("!mgmt"), Content: event.Content{Parsed: &event.RoomNameEventContent{Name: "textaday-management"}}})
 	poster.handleMessageEvent(context.Background(), &event.Event{
 		RoomID:  id.RoomID("!mgmt"),
-		Sender:  id.UserID("@person:example.com"),
+		Sender:  id.UserID("@user:example.com"),
+		Type:    event.EventMessage,
+		Content: event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgText, Body: "help"}},
+	})
+	poster.handleMessageEvent(context.Background(), &event.Event{
+		RoomID:  id.RoomID("!mgmt"),
+		Sender:  id.UserID("@admin:example.com"),
 		Type:    event.EventMessage,
 		Content: event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgText, Body: "help"}},
 	})
 	if gotBody["body"] != "help output" {
 		t.Fatalf("unexpected body: %v", gotBody)
+	}
+}
+
+func TestMatrixPosterDiscoversAndPersistsPrivateDM(t *testing.T) {
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/send/m.room.message/"):
+			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$event"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	var gotUserID string
+	poster.SetDMRoomHandler(func(roomID, userID string) {
+		if roomID != "!dm" {
+			t.Errorf("unexpected persisted room ID %q", roomID)
+		}
+		gotUserID = userID
+	})
+	poster.SetDMCommandHandler(func(context.Context, string, string) (string, error) {
+		return "help output", nil
+	})
+	ctx := context.Background()
+	for userID := range map[id.UserID]struct{}{"@bot:example.com": {}, "@user:example.com": {}} {
+		if err := poster.stateStore.SetMember(ctx, "!dm", userID, &event.MemberEventContent{Membership: event.MembershipJoin}); err != nil {
+			t.Fatalf("set member %s: %v", userID, err)
+		}
+	}
+
+	poster.handleMessageEvent(ctx, &event.Event{
+		RoomID:  "!dm",
+		Sender:  "@user:example.com",
+		Type:    event.EventMessage,
+		Content: event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgText, Body: "help"}},
+	})
+
+	if gotUserID != "@user:example.com" {
+		t.Fatalf("persisted user ID = %q", gotUserID)
+	}
+	if gotBody["body"] != "help output" {
+		t.Fatalf("unexpected reply: %v", gotBody)
+	}
+	poster.mu.Lock()
+	defer poster.mu.Unlock()
+	if got := poster.dmUsers["!dm"]; got != "@user:example.com" {
+		t.Fatalf("discovered DM mapping = %q", got)
+	}
+}
+
+func TestMatrixPosterDiscoversDirectMemberEvent(t *testing.T) {
+	persisted := make(chan struct{}, 1)
+	var joinCount atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/join/"):
+			joinCount.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!dm"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	poster.SetDMRoomHandler(func(roomID, userID string) {
+		if roomID == "!dm" && userID == "@user:example.com" {
+			persisted <- struct{}{}
+		}
+	})
+	ctx := context.Background()
+	for userID := range map[id.UserID]struct{}{"@bot:example.com": {}, "@user:example.com": {}} {
+		if err := poster.stateStore.SetMember(ctx, "!dm", userID, &event.MemberEventContent{Membership: event.MembershipJoin}); err != nil {
+			t.Fatalf("set member %s: %v", userID, err)
+		}
+	}
+	stateKey := "@bot:example.com"
+	poster.handleRoomMemberEvent(ctx, &event.Event{
+		RoomID:   "!dm",
+		Sender:   "@user:example.com",
+		StateKey: &stateKey,
+		Type:     event.StateMember,
+		Content:  event.Content{Parsed: &event.MemberEventContent{Membership: event.MembershipInvite, IsDirect: true}},
+	})
+
+	select {
+	case <-persisted:
+	case <-time.After(time.Second):
+		t.Fatal("direct member event did not persist DM")
+	}
+	if joinCount.Load() == 0 {
+		t.Fatal("direct member event did not join DM")
+	}
+	poster.mu.Lock()
+	defer poster.mu.Unlock()
+	if got := poster.dmUsers["!dm"]; got != "@user:example.com" {
+		t.Fatalf("direct member mapping = %q", got)
+	}
+}
+
+func TestMatrixPosterRejectsPublicAndGroupRoomsAsDMs(t *testing.T) {
+	var replies atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/send/m.room.message/"):
+			replies.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$event"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	poster.SetDMCommandHandler(func(context.Context, string, string) (string, error) { return "unexpected", nil })
+	ctx := context.Background()
+	for roomID, users := range map[id.RoomID][]id.UserID{
+		"!public": {"@bot:example.com", "@user:example.com"},
+		"!group":  {"@bot:example.com", "@user:example.com", "@other:example.com"},
+	} {
+		for _, userID := range users {
+			if err := poster.stateStore.SetMember(ctx, roomID, userID, &event.MemberEventContent{Membership: event.MembershipJoin}); err != nil {
+				t.Fatalf("set member %s in %s: %v", userID, roomID, err)
+			}
+		}
+	}
+	if err := poster.stateStore.SetJoinRules(ctx, "!public", &event.JoinRulesEventContent{JoinRule: event.JoinRulePublic}); err != nil {
+		t.Fatalf("set public join rules: %v", err)
+	}
+	for _, roomID := range []id.RoomID{"!public", "!group"} {
+		poster.handleMessageEvent(ctx, &event.Event{
+			RoomID:  roomID,
+			Sender:  "@user:example.com",
+			Type:    event.EventMessage,
+			Content: event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgText, Body: "help"}},
+		})
+	}
+	if replies.Load() != 0 {
+		t.Fatalf("replied to non-DM rooms: %d", replies.Load())
 	}
 }
 
@@ -326,10 +610,193 @@ func TestMatrixPosterRoutesAdminDMToManagementHandler(t *testing.T) {
 			Content: event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgText, Body: "help"}},
 		})
 	}
-	if managementCalls != 1 || privateCalls != 1 {
+	if managementCalls != 0 || privateCalls != 2 {
 		t.Fatalf("unexpected handler calls: management=%d private=%d", managementCalls, privateCalls)
 	}
-	if len(bodies) != 2 || bodies[0] == bodies[1] {
+	if len(bodies) != 2 || bodies[0] != "private" || bodies[1] != "private" {
 		t.Fatalf("unexpected replies: %v", bodies)
+	}
+}
+
+func TestMatrixPosterEnsuresShortDMName(t *testing.T) {
+	var names []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/createRoom":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode create room body: %v", err)
+			}
+			names = append(names, body["name"].(string))
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!dm"})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/state/m.room.name/"):
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode room name body: %v", err)
+			}
+			names = append(names, body["name"].(string))
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$name"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.encryption/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"algorithm": "m.megolm.v1.aes-sha2"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	roomID, err := poster.EnsureDMRoom(context.Background(), "@admin:example.com")
+	if err != nil {
+		t.Fatalf("create DM: %v", err)
+	}
+	if roomID != "!dm" {
+		t.Fatalf("unexpected room ID %q", roomID)
+	}
+	poster.RegisterDMRoom(roomID, "@admin:example.com")
+	if _, err := poster.EnsureDMRoom(context.Background(), "@admin:example.com"); err != nil {
+		t.Fatalf("reconcile DM: %v", err)
+	}
+	if len(names) != 2 || names[0] != "Text-a-day" || names[1] != "Text-a-day" {
+		t.Fatalf("unexpected room names: %v", names)
+	}
+}
+
+func TestMatrixPosterRecoversUnrecoverableAdminDM(t *testing.T) {
+	var createRoomCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/createRoom":
+			createRoomCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!replacement"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	poster.SetDMAdminUserIDs([]string{"@admin:example.com"})
+	poster.RegisterDMRoom("!broken", "@admin:example.com")
+
+	callback := make(chan string, 1)
+	poster.SetDMRoomHandler(func(roomID, userID string) {
+		if userID != "@admin:example.com" {
+			t.Errorf("unexpected callback user ID %q", userID)
+		}
+		callback <- roomID
+	})
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			poster.recoverDM(context.Background(), "!broken")
+		}()
+	}
+	wg.Wait()
+
+	select {
+	case roomID := <-callback:
+		if roomID != "!replacement" {
+			t.Fatalf("unexpected replacement room ID %q", roomID)
+		}
+	default:
+		t.Fatal("replacement room callback was not invoked")
+	}
+	if calls := createRoomCalls.Load(); calls != 1 {
+		t.Fatalf("expected one replacement room, got %d", calls)
+	}
+
+	poster.mu.Lock()
+	defer poster.mu.Unlock()
+	if _, ok := poster.dmUsers["!broken"]; ok {
+		t.Fatal("broken room remained mapped")
+	}
+	if got := poster.dmUsers["!replacement"]; got != "@admin:example.com" {
+		t.Fatalf("replacement room mapping = %q", got)
+	}
+	if got := poster.dmRecovery["!broken"]; got != "!replacement" {
+		t.Fatalf("recovery mapping = %q", got)
+	}
+}
+
+func TestMatrixPosterRecoversNonAdminDM(t *testing.T) {
+	var createRoomCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/createRoom":
+			createRoomCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!unexpected"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	poster.RegisterDMRoom("!user", "@user:example.com")
+
+	poster.recoverDM(context.Background(), "!user")
+
+	if calls := createRoomCalls.Load(); calls != 1 {
+		t.Fatalf("expected replacement for non-admin DM: %d", calls)
+	}
+	poster.mu.Lock()
+	defer poster.mu.Unlock()
+	if got := poster.dmUsers["!unexpected"]; got != "@user:example.com" {
+		t.Fatalf("replacement room mapping = %q", got)
+	}
+}
+
+func TestMatrixPosterRestoresAdminDMWhenRecoveryFails(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/createRoom":
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]string{"errcode": "M_UNKNOWN", "error": "create failed"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	poster.SetDMAdminUserIDs([]string{"@admin:example.com"})
+	poster.RegisterDMRoom("!broken", "@admin:example.com")
+
+	poster.recoverDM(context.Background(), "!broken")
+
+	poster.mu.Lock()
+	defer poster.mu.Unlock()
+	if got := poster.dmUsers["!broken"]; got != "@admin:example.com" {
+		t.Fatalf("admin room mapping after failed recovery = %q", got)
+	}
+	if _, ok := poster.dmRecovery["!broken"]; ok {
+		t.Fatal("failed recovery remained marked")
 	}
 }

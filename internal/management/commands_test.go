@@ -94,6 +94,23 @@ func TestHandleHelp(t *testing.T) {
 	}
 }
 
+func TestHandleUsesFirstCommandPart(t *testing.T) {
+	h := New(fakeControlPlane{})
+	want, err := h.Handle(context.Background(), "help", time.Now())
+	if err != nil {
+		t.Fatalf("handle baseline: %v", err)
+	}
+	for _, input := range []string{"help extra text", "HELP"} {
+		got, err := h.Handle(context.Background(), input, time.Now())
+		if err != nil {
+			t.Fatalf("handle %q: %v", input, err)
+		}
+		if got != want {
+			t.Fatalf("help output for %q differs: got %q want %q", input, got, want)
+		}
+	}
+}
+
 func TestHandleInvite(t *testing.T) {
 	h := New(fakeControlPlane{streams: []model.StreamSpec{{ID: "book"}}})
 	output, err := h.Handle(context.Background(), "invite book @person:example.com", time.Now())

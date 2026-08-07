@@ -189,8 +189,12 @@ func (s *Service) ensureAdminDMRooms(ctx context.Context) error {
 			s.logger.Printf("admin onboarding: %s already joined shared space %s", userID, spaceID)
 		}
 		if room, ok := s.store.DMRoom(userID); ok && strings.TrimSpace(room.RoomID) != "" {
-			registry.RegisterDMRoom(room.RoomID, userID)
-			s.logger.Printf("admin onboarding: reusing DM %s for %s", room.RoomID, userID)
+			roomID, err := manager.EnsureDMRoom(ctx, userID)
+			if err != nil {
+				return fmt.Errorf("reconcile admin DM for %s: %w", userID, err)
+			}
+			registry.RegisterDMRoom(roomID, userID)
+			s.logger.Printf("admin onboarding: reusing DM %s for %s", roomID, userID)
 			continue
 		}
 		roomID, err := manager.EnsureDMRoom(ctx, userID)
@@ -209,6 +213,9 @@ func (s *Service) registerConfiguredStreams(ctx context.Context) error {
 		}
 		if err := s.RegisterStream(ctx, spec); err != nil {
 			return err
+		}
+		if _, err := s.ensureRoom(ctx, spec); err != nil {
+			return fmt.Errorf("ensure room for stream %q: %w", spec.ID, err)
 		}
 	}
 	return nil

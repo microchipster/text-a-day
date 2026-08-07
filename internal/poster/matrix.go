@@ -44,12 +44,15 @@ type MatrixPoster struct {
 	publicAdmins   []id.UserID
 	dmAdmins       map[id.UserID]struct{}
 
-	mu          sync.Mutex
-	roomNames   map[id.RoomID]string
-	roomAliases map[id.RoomID]string
-	spaceIDs    map[string]string
-	roomIDs     map[string]string
-	dmUsers     map[id.RoomID]string
+	mu           sync.Mutex
+	roomNames    map[id.RoomID]string
+	roomAliases  map[id.RoomID]string
+	spaceIDs     map[string]string
+	roomIDs      map[string]string
+	dmUsers      map[id.RoomID]string
+	dmCandidates map[id.RoomID]id.UserID
+	dmJoins      map[id.RoomID]struct{}
+	dmRecovery   map[id.RoomID]id.RoomID
 
 	startOnce sync.Once
 	stopOnce  sync.Once
@@ -133,7 +136,7 @@ func NewMatrixPoster(ctx context.Context, homeserver, accessToken, userID, pickl
 	machine := crypto.NewOlmMachine(client, &zeroLog, cryptoStore, stateStore)
 	client.StateStore = stateStore
 	client.Store = cryptoStore
-	helper := &matrixCryptoHelper{machine: machine}
+	helper := &matrixCryptoHelper{machine: machine, stateStore: stateStore}
 	client.Crypto = helper
 
 	poster := &MatrixPoster{
@@ -150,6 +153,9 @@ func NewMatrixPoster(ctx context.Context, homeserver, accessToken, userID, pickl
 		spaceIDs:       map[string]string{},
 		roomIDs:        map[string]string{},
 		dmUsers:        map[id.RoomID]string{},
+		dmCandidates:   map[id.RoomID]id.UserID{},
+		dmJoins:        map[id.RoomID]struct{}{},
+		dmRecovery:     map[id.RoomID]id.RoomID{},
 		dmAdmins:       map[id.UserID]struct{}{},
 	}
 
@@ -169,6 +175,7 @@ func (p *MatrixPoster) Start(ctx context.Context) error {
 		}
 		if err := p.crypto.ShareKeys(ctx, 0); err != nil {
 			p.logger.Printf("matrix key upload: %v", err)
+			go p.retryKeyUpload(ctx)
 		}
 		syncer, ok := p.client.Syncer.(mautrix.ExtensibleSyncer)
 		if !ok {
@@ -180,13 +187,33 @@ func (p *MatrixPoster) Start(ctx context.Context) error {
 		syncer.OnSync(p.crypto.ProcessSyncResponse)
 		syncer.OnEventType(event.StateRoomName, p.handleRoomNameEvent)
 		syncer.OnEventType(event.StateCanonicalAlias, p.handleRoomAliasEvent)
+		syncer.OnEventType(event.StateMember, p.handleRoomMemberEvent)
 		syncer.OnEventType(event.EventMessage, p.handleMessageEvent)
+		syncer.OnEventType(event.EventEncrypted, p.handleEncryptedMessageEvent)
 
 		p.syncCtx, p.syncStop = context.WithCancel(ctx)
 		p.syncDone = make(chan struct{})
 		go p.runSyncLoop()
 	})
 	return startErr
+}
+
+func (p *MatrixPoster) retryKeyUpload(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := p.crypto.ShareKeys(ctx, 0); err != nil {
+				p.logger.Printf("matrix key upload retry: %v", err)
+				continue
+			}
+			p.logger.Printf("matrix key upload retry succeeded")
+			return
+		}
+	}
 }
 
 func (p *MatrixPoster) runSyncLoop() {
@@ -312,17 +339,23 @@ func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (s
 				return "", err
 			}
 		}
+		if err := p.ensureStreamRoomState(ctx, id.RoomID(spec.Room.RoomID)); err != nil {
+			return "", err
+		}
 		return spec.Room.RoomID, nil
 	}
 	p.mu.Lock()
-	if id, ok := p.roomIDs[spec.ID]; ok {
+	if cachedID, ok := p.roomIDs[spec.ID]; ok {
 		p.mu.Unlock()
 		if spec.Kind == model.StreamKindPublic {
-			if err := p.reconcilePublicRoom(ctx, id, p.publicAlias(spec.ID)); err != nil {
+			if err := p.reconcilePublicRoom(ctx, cachedID, p.publicAlias(spec.ID)); err != nil {
 				return "", err
 			}
 		}
-		return id, nil
+		if err := p.ensureStreamRoomState(ctx, id.RoomID(cachedID)); err != nil {
+			return "", err
+		}
+		return cachedID, nil
 	}
 	p.mu.Unlock()
 
@@ -335,6 +368,31 @@ func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (s
 	alias := ""
 	if spec.Kind == model.StreamKindPublic {
 		alias = publicAliasLocalpart(p.publicAlias(spec.ID))
+		roomAlias := p.publicAlias(spec.ID)
+		resolved, err := p.client.ResolveAlias(ctx, roomAlias)
+		if err == nil {
+			roomID := resolved.RoomID.String()
+			if err := p.reconcilePublicRoom(ctx, roomID, roomAlias); err != nil {
+				if !errors.Is(err, mautrix.MNotFound) {
+					return "", err
+				}
+				if _, deleteErr := p.client.DeleteAlias(ctx, roomAlias); deleteErr != nil && !errors.Is(deleteErr, mautrix.MNotFound) {
+					return "", fmt.Errorf("remove stale public room alias %s: %w", roomAlias, deleteErr)
+				}
+			} else {
+				if err := p.ensureStreamRoomState(ctx, id.RoomID(roomID)); err != nil {
+					return "", err
+				}
+				p.mu.Lock()
+				p.roomIDs[spec.ID] = roomID
+				p.roomAliases[resolved.RoomID] = string(roomAlias)
+				p.mu.Unlock()
+				return roomID, nil
+			}
+		}
+		if !errors.Is(err, mautrix.MNotFound) {
+			return "", fmt.Errorf("resolve public room alias %s: %w", roomAlias, err)
+		}
 	}
 	request := &mautrix.ReqCreateRoom{
 		Name:            spec.Room.Name,
@@ -348,6 +406,11 @@ func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (s
 			StateKey:  stringPtr(""),
 			Content:   event.Content{Parsed: &event.EncryptionEventContent{Algorithm: id.AlgorithmMegolmV1}},
 			Timestamp: 0,
+		}, {
+			Type:      event.StateHistoryVisibility,
+			StateKey:  stringPtr(""),
+			Content:   event.Content{Parsed: &event.HistoryVisibilityEventContent{HistoryVisibility: event.HistoryVisibilityShared}},
+			Timestamp: 0,
 		}},
 	}
 	if spec.Kind == model.StreamKindPublic {
@@ -360,6 +423,9 @@ func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (s
 		return "", err
 	}
 	result := roomID.RoomID.String()
+	if err := p.stateStore.SetEncryptionEvent(ctx, roomID.RoomID, &event.EncryptionEventContent{Algorithm: id.AlgorithmMegolmV1}); err != nil {
+		return "", fmt.Errorf("save room encryption state: %w", err)
+	}
 	p.mu.Lock()
 	p.roomIDs[spec.ID] = result
 	if alias != "" {
@@ -372,6 +438,52 @@ func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (s
 		}
 	}
 	return result, nil
+}
+
+func (p *MatrixPoster) ensureEncryptionState(ctx context.Context, roomID id.RoomID) error {
+	if p.stateStore == nil {
+		return fmt.Errorf("matrix state store is not initialized")
+	}
+	content, err := p.stateStore.GetEncryptionEvent(ctx, roomID)
+	if err != nil {
+		return fmt.Errorf("read room encryption state for %s: %w", roomID, err)
+	}
+	if content != nil {
+		return nil
+	}
+	content = &event.EncryptionEventContent{}
+	if err := p.client.StateEvent(ctx, roomID, event.StateEncryption, "", content); err != nil {
+		return fmt.Errorf("read room encryption state for %s: %w", roomID, err)
+	}
+	if err := p.stateStore.SetEncryptionEvent(ctx, roomID, content); err != nil {
+		return fmt.Errorf("save room encryption state for %s: %w", roomID, err)
+	}
+	return nil
+}
+
+func (p *MatrixPoster) ensureStreamHistoryVisibility(ctx context.Context, roomID id.RoomID) error {
+	visibility := &event.HistoryVisibilityEventContent{}
+	err := p.client.StateEvent(ctx, roomID, event.StateHistoryVisibility, "", visibility)
+	if err != nil && !errors.Is(err, mautrix.MNotFound) {
+		return fmt.Errorf("read room history visibility for %s: %w", roomID, err)
+	}
+	if err == nil {
+		switch visibility.HistoryVisibility {
+		case event.HistoryVisibilityJoined, event.HistoryVisibilityInvited, event.HistoryVisibilityShared:
+			return nil
+		}
+	}
+	if _, err := p.client.SendStateEvent(ctx, roomID, event.StateHistoryVisibility, "", &event.HistoryVisibilityEventContent{HistoryVisibility: event.HistoryVisibilityShared}); err != nil {
+		return fmt.Errorf("set room history visibility for %s: %w", roomID, err)
+	}
+	return nil
+}
+
+func (p *MatrixPoster) ensureStreamRoomState(ctx context.Context, roomID id.RoomID) error {
+	if err := p.ensureEncryptionState(ctx, roomID); err != nil {
+		return err
+	}
+	return p.ensureStreamHistoryVisibility(ctx, roomID)
 }
 
 func (p *MatrixPoster) publicAlias(seed string) id.RoomAlias {
@@ -405,6 +517,9 @@ func (p *MatrixPoster) reconcilePublicRoom(ctx context.Context, roomID string, a
 	room := id.RoomID(roomID)
 	resolved, err := p.client.ResolveAlias(ctx, alias)
 	if err != nil {
+		if !errors.Is(err, mautrix.MNotFound) {
+			return fmt.Errorf("resolve public alias %s: %w", alias, err)
+		}
 		if _, err = p.client.CreateAlias(ctx, alias, room); err != nil {
 			return fmt.Errorf("create public alias %s: %w", alias, err)
 		}
@@ -454,7 +569,8 @@ func (p *MatrixPoster) SetPublicAdminUserIDs(userIDs []string) {
 	defer p.mu.Unlock()
 	p.publicAdmins = p.publicAdmins[:0]
 	for _, userID := range userIDs {
-		if strings.TrimSpace(userID) != "" {
+		userID = strings.TrimSpace(userID)
+		if userID != "" {
 			p.publicAdmins = append(p.publicAdmins, id.UserID(userID))
 		}
 	}
@@ -551,8 +667,29 @@ func (p *MatrixPoster) EnsureDMRoom(ctx context.Context, userID string) (string,
 	if userID == "" {
 		return "", fmt.Errorf("user id is required")
 	}
+	return p.ensureDMRoom(ctx, userID, true)
+}
+
+func (p *MatrixPoster) ensureDMRoom(ctx context.Context, userID string, reuseExisting bool) (string, error) {
+	if reuseExisting {
+		p.mu.Lock()
+		for roomID, mappedUserID := range p.dmUsers {
+			if mappedUserID == userID {
+				p.mu.Unlock()
+				if _, err := p.client.SendStateEvent(ctx, roomID, event.StateRoomName, "", &event.RoomNameEventContent{Name: "Text-a-day"}); err != nil {
+					return "", err
+				}
+				if err := p.ensureEncryptionState(ctx, roomID); err != nil {
+					return "", err
+				}
+				return string(roomID), nil
+			}
+		}
+		p.mu.Unlock()
+	}
+
 	room, err := p.client.CreateRoom(ctx, &mautrix.ReqCreateRoom{
-		Name:       "Text-a-day with " + userID,
+		Name:       "Text-a-day",
 		Preset:     "private_chat",
 		Visibility: "private",
 		Invite:     []id.UserID{id.UserID(userID)},
@@ -566,13 +703,17 @@ func (p *MatrixPoster) EnsureDMRoom(ctx context.Context, userID string) (string,
 	if err != nil {
 		return "", err
 	}
+	if err := p.stateStore.SetEncryptionEvent(ctx, room.RoomID, &event.EncryptionEventContent{Algorithm: id.AlgorithmMegolmV1}); err != nil {
+		return "", fmt.Errorf("save DM encryption state: %w", err)
+	}
 	roomID := room.RoomID.String()
 	p.mu.Lock()
 	p.dmUsers[room.RoomID] = userID
-	if p.dmRoomHandler != nil {
-		p.dmRoomHandler(string(room.RoomID), userID)
-	}
+	handler := p.dmRoomHandler
 	p.mu.Unlock()
+	if handler != nil {
+		handler(roomID, userID)
+	}
 	return roomID, nil
 }
 
@@ -581,6 +722,11 @@ func (p *MatrixPoster) RegisterDMRoom(roomID, userID string) {
 		return
 	}
 	p.mu.Lock()
+	for existingRoomID, existingUserID := range p.dmUsers {
+		if existingUserID == userID && existingRoomID != id.RoomID(roomID) {
+			delete(p.dmUsers, existingRoomID)
+		}
+	}
 	p.dmUsers[id.RoomID(roomID)] = userID
 	p.mu.Unlock()
 }
@@ -641,6 +787,64 @@ func (p *MatrixPoster) handleRoomNameEvent(ctx context.Context, evt *event.Event
 	p.mu.Unlock()
 }
 
+func (p *MatrixPoster) handleRoomMemberEvent(ctx context.Context, evt *event.Event) {
+	if evt == nil || evt.RoomID == "" {
+		return
+	}
+	content, ok := evt.Content.Parsed.(*event.MemberEventContent)
+	if !ok || content == nil {
+		return
+	}
+	stateKey := id.UserID(evt.GetStateKey())
+	candidate := id.UserID("")
+	switch {
+	case stateKey == p.client.UserID && evt.Sender != p.client.UserID && content.Membership == event.MembershipInvite:
+		// is_direct is optional. Room membership and size provide the safety check.
+		candidate = evt.Sender
+	case content.IsDirect && evt.Sender == p.client.UserID && stateKey != "" && stateKey != p.client.UserID:
+		candidate = stateKey
+	}
+	if candidate != "" {
+		p.mu.Lock()
+		p.dmCandidates[evt.RoomID] = candidate
+		p.mu.Unlock()
+		if content.Membership == event.MembershipInvite && stateKey == p.client.UserID {
+			go p.joinDMRoom(evt.RoomID, candidate)
+		} else {
+			p.discoverDMRoom(ctx, evt.RoomID, candidate)
+		}
+	}
+	if content.Membership.IsLeaveOrBan() {
+		p.mu.Lock()
+		mappedUserID := id.UserID(p.dmUsers[evt.RoomID])
+		if stateKey == p.client.UserID || stateKey == mappedUserID {
+			delete(p.dmCandidates, evt.RoomID)
+			delete(p.dmUsers, evt.RoomID)
+		}
+		p.mu.Unlock()
+		return
+	}
+	if content.Membership == event.MembershipJoin && stateKey != "" && stateKey != p.client.UserID {
+		p.mu.Lock()
+		if mappedUserID, mapped := p.dmUsers[evt.RoomID]; mapped && id.UserID(mappedUserID) != stateKey {
+			delete(p.dmCandidates, evt.RoomID)
+			delete(p.dmUsers, evt.RoomID)
+		}
+		p.mu.Unlock()
+	}
+	if content.Membership != event.MembershipJoin || p.cryptoHelper == nil {
+		return
+	}
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		reshareCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := p.cryptoHelper.ShareGroupSession(reshareCtx, evt.RoomID); err != nil {
+			p.logger.Printf("matrix historical key share failed in %s: %v", evt.RoomID, err)
+		}
+	}()
+}
+
 func (p *MatrixPoster) handleRoomAliasEvent(ctx context.Context, evt *event.Event) {
 	if evt == nil || evt.RoomID == "" {
 		return
@@ -668,18 +872,16 @@ func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event)
 	if body == "" {
 		return
 	}
+	p.discoverDMRoom(ctx, evt.RoomID, evt.Sender)
 	p.mu.Lock()
 	handler := p.commandHandler
 	dmHandler := p.dmHandler
 	dmUser, isDM := p.dmUsers[evt.RoomID]
-	_, isDMAdmin := p.dmAdmins[id.UserID(dmUser)]
 	p.mu.Unlock()
 	if p.matchesManagementRoom(evt.RoomID) && handler != nil {
-		output, err := handler(ctx, body)
-		p.sendCommandReply(ctx, evt.RoomID, output, err)
-		return
-	}
-	if isDMAdmin && handler != nil {
+		if !p.isPublicAdmin(evt.Sender) {
+			return
+		}
 		output, err := handler(ctx, body)
 		p.sendCommandReply(ctx, evt.RoomID, output, err)
 		return
@@ -689,6 +891,188 @@ func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event)
 	}
 	output, err := dmHandler(ctx, dmUser, body)
 	p.sendCommandReply(ctx, evt.RoomID, output, err)
+}
+
+func (p *MatrixPoster) handleEncryptedMessageEvent(ctx context.Context, evt *event.Event) {
+	if evt == nil || p.cryptoHelper == nil {
+		return
+	}
+	go p.decryptAndHandleMessage(ctx, evt)
+}
+
+func (p *MatrixPoster) decryptAndHandleMessage(ctx context.Context, evt *event.Event) {
+	decrypted, err := p.cryptoHelper.Decrypt(ctx, evt)
+	if errors.Is(err, crypto.ErrNoSessionFound) {
+		content, ok := evt.Content.Parsed.(*event.EncryptedEventContent)
+		if ok && content != nil {
+			if !p.crypto.WaitForSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, 3*time.Second) {
+				p.cryptoHelper.RequestSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, evt.Sender, content.DeviceID)
+				if p.crypto.WaitForSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, 22*time.Second) {
+					decrypted, err = p.cryptoHelper.Decrypt(ctx, evt)
+				}
+			} else {
+				decrypted, err = p.cryptoHelper.Decrypt(ctx, evt)
+			}
+		}
+	}
+	if err != nil {
+		p.logger.Printf("matrix message decryption failed in %s: %v", evt.RoomID, err)
+		p.recoverDM(ctx, evt.RoomID)
+		return
+	}
+	if decrypted != nil {
+		p.handleMessageEvent(ctx, decrypted)
+	}
+}
+
+func (p *MatrixPoster) recoverDM(ctx context.Context, roomID id.RoomID) {
+	p.mu.Lock()
+	if _, alreadyRecovering := p.dmRecovery[roomID]; alreadyRecovering {
+		p.mu.Unlock()
+		return
+	}
+	userID, mapped := p.dmUsers[roomID]
+	if !mapped {
+		p.mu.Unlock()
+		return
+	}
+	p.dmRecovery[roomID] = ""
+	delete(p.dmUsers, roomID)
+	p.mu.Unlock()
+
+	replacement, err := p.ensureDMRoom(ctx, userID, false)
+	if err != nil {
+		p.mu.Lock()
+		delete(p.dmRecovery, roomID)
+		if _, mapped := p.dmUsers[roomID]; !mapped {
+			p.dmUsers[roomID] = userID
+		}
+		p.mu.Unlock()
+		p.logger.Printf("matrix DM recovery failed for %s (%s): %v", userID, roomID, err)
+		return
+	}
+
+	p.mu.Lock()
+	p.dmRecovery[roomID] = id.RoomID(replacement)
+	p.mu.Unlock()
+	p.logger.Printf("matrix DM %s for %s was unrecoverable; created replacement %s", roomID, userID, replacement)
+}
+
+func (p *MatrixPoster) discoverDMRoom(ctx context.Context, roomID id.RoomID, userID id.UserID) {
+	if p == nil || p.client == nil || p.stateStore == nil || roomID == "" || userID == "" || userID == p.client.UserID {
+		return
+	}
+	if strings.TrimSpace(p.managementRoom) != "" && p.matchesManagementRoom(roomID) {
+		return
+	}
+
+	p.mu.Lock()
+	if _, ok := p.dmUsers[roomID]; ok {
+		p.mu.Unlock()
+		return
+	}
+	candidate := p.dmCandidates[roomID]
+	p.mu.Unlock()
+	if candidate != "" && candidate != userID {
+		return
+	}
+	if !p.isPrivateTwoPersonRoom(ctx, roomID, userID) {
+		return
+	}
+
+	p.mu.Lock()
+	if _, ok := p.dmUsers[roomID]; ok {
+		p.mu.Unlock()
+		return
+	}
+	for existingRoomID, existingUserID := range p.dmUsers {
+		if existingUserID == string(userID) && existingRoomID != roomID {
+			delete(p.dmUsers, existingRoomID)
+		}
+	}
+	p.dmUsers[roomID] = string(userID)
+	delete(p.dmCandidates, roomID)
+	handler := p.dmRoomHandler
+	p.mu.Unlock()
+	if handler != nil {
+		handler(string(roomID), string(userID))
+	}
+}
+
+func (p *MatrixPoster) joinDMRoom(roomID id.RoomID, userID id.UserID) {
+	p.mu.Lock()
+	if p.dmJoins == nil {
+		p.dmJoins = map[id.RoomID]struct{}{}
+	}
+	if _, ok := p.dmJoins[roomID]; ok {
+		p.mu.Unlock()
+		return
+	}
+	p.dmJoins[roomID] = struct{}{}
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		delete(p.dmJoins, roomID)
+		p.mu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if !p.isPrivateTwoPersonRoom(ctx, roomID, userID) {
+		return
+	}
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if _, err = p.client.JoinRoom(ctx, string(roomID), nil); err == nil {
+			break
+		}
+		if attempt < 2 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Duration(attempt+1) * 250 * time.Millisecond):
+			}
+		}
+	}
+	if err != nil {
+		p.logger.Printf("matrix private DM join failed for %s (%s): %v", userID, roomID, err)
+		return
+	}
+	p.discoverDMRoom(ctx, roomID, userID)
+}
+
+func (p *MatrixPoster) isPrivateTwoPersonRoom(ctx context.Context, roomID id.RoomID, userID id.UserID) bool {
+	members, err := p.stateStore.GetRoomJoinedOrInvitedMembers(ctx, roomID)
+	if err != nil || len(members) != 2 {
+		return false
+	}
+	hasBot := false
+	hasUser := false
+	for _, member := range members {
+		switch member {
+		case p.client.UserID:
+			hasBot = true
+		case userID:
+			hasUser = true
+		default:
+			return false
+		}
+	}
+	if !hasBot || !hasUser {
+		return false
+	}
+	joinRules, err := p.stateStore.GetJoinRules(ctx, roomID)
+	return err == nil && (joinRules == nil || joinRules.JoinRule != event.JoinRulePublic)
+}
+
+func (p *MatrixPoster) isPublicAdmin(userID id.UserID) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, admin := range p.publicAdmins {
+		if admin == userID {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *MatrixPoster) sendCommandReply(ctx context.Context, roomID id.RoomID, output string, err error) {
@@ -746,11 +1130,50 @@ func stringPtr(value string) *string {
 }
 
 type matrixCryptoHelper struct {
-	machine *crypto.OlmMachine
+	machine    *crypto.OlmMachine
+	stateStore *sqlstatestore.SQLStateStore
 }
 
 func (h *matrixCryptoHelper) Encrypt(ctx context.Context, roomID id.RoomID, evtType event.Type, content any) (*event.EncryptedEventContent, error) {
-	return h.machine.EncryptMegolmEvent(ctx, roomID, evtType, content)
+	if err := h.ShareGroupSession(ctx, roomID); err != nil {
+		return nil, err
+	}
+	encrypted, err := h.machine.EncryptMegolmEvent(ctx, roomID, evtType, content)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encrypt event after sharing group session: %w", err)
+	}
+	return encrypted, nil
+}
+
+func (h *matrixCryptoHelper) ShareGroupSession(ctx context.Context, roomID id.RoomID) error {
+	users, err := h.stateStore.GetRoomJoinedOrInvitedMembers(ctx, roomID)
+	if err != nil {
+		return fmt.Errorf("failed to get room member list: %w", err)
+	}
+	session, err := h.machine.CryptoStore.GetOutboundGroupSession(ctx, roomID)
+	if err != nil {
+		return fmt.Errorf("failed to get outbound group session: %w", err)
+	}
+	if session != nil && !session.Expired() && session.Shared {
+		session.Shared = false
+		if err := h.machine.CryptoStore.UpdateOutboundGroupSession(ctx, session); err != nil {
+			return fmt.Errorf("failed to prepare group session resharing: %w", err)
+		}
+	}
+	if err := h.machine.ShareGroupSession(ctx, roomID, users); err != nil {
+		// A stale device list or outbound session can strand a new DM. Refresh
+		// keys and retry once without deleting inbound room-key history.
+		if removeErr := h.machine.CryptoStore.RemoveOutboundGroupSession(ctx, roomID); removeErr != nil {
+			return fmt.Errorf("failed to share group session: %w (failed to reset outbound session: %v)", err, removeErr)
+		}
+		if _, fetchErr := h.machine.FetchKeys(ctx, users, true); fetchErr != nil {
+			return fmt.Errorf("failed to share group session: %w (failed to refresh device keys: %v)", err, fetchErr)
+		}
+		if retryErr := h.machine.ShareGroupSession(ctx, roomID, users); retryErr != nil {
+			return fmt.Errorf("failed to share group session after device-key refresh: %w", retryErr)
+		}
+	}
+	return nil
 }
 
 func (h *matrixCryptoHelper) Decrypt(ctx context.Context, evt *event.Event) (*event.Event, error) {
