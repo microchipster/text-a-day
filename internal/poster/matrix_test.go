@@ -70,7 +70,7 @@ func TestMatrixPosterCreatesRoom(t *testing.T) {
 		t.Fatalf("new poster: %v", err)
 	}
 	poster.client.Client = server.Client()
-	poster.SetPublicAdminUserIDs([]string{"@admin:example.com"})
+	poster.SetPublicAdminUserIDs([]string{"@bot:example.com", "@admin:example.com"})
 	roomID, err := poster.EnsureRoom(context.Background(), model.StreamSpec{ID: "stream", Room: model.RoomSpec{Name: "Room", Topic: "Topic"}, Kind: model.StreamKindPublic})
 	if err != nil {
 		t.Fatalf("ensure room: %v", err)
@@ -144,6 +144,17 @@ func TestMatrixPosterCreatesPublicSpace(t *testing.T) {
 	}
 	if gotBody["room_alias_name"] != "space-textaday-daily-streams" {
 		t.Fatalf("unexpected space alias: %v", gotBody["room_alias_name"])
+	}
+	powerLevels, ok := gotBody["power_level_content_override"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing power level override: %v", gotBody["power_level_content_override"])
+	}
+	users, ok := powerLevels["users"].(map[string]any)
+	if !ok || users["@admin:example.com"] != float64(100) {
+		t.Fatalf("human admin missing from power levels: %v", powerLevels["users"])
+	}
+	if _, ok := users["@bot:example.com"]; ok {
+		t.Fatalf("creator must not be included in power levels: %v", users)
 	}
 }
 

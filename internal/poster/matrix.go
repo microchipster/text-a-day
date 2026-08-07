@@ -475,6 +475,10 @@ func (p *MatrixPoster) publicPowerLevels() *event.PowerLevelsEventContent {
 	defer p.mu.Unlock()
 	users := make(map[id.UserID]int, len(p.publicAdmins))
 	for _, userID := range p.publicAdmins {
+		// Matrix assigns creator power automatically and rejects creator in users.
+		if userID == p.client.UserID {
+			continue
+		}
 		users[userID] = 100
 	}
 	return &event.PowerLevelsEventContent{Users: users}
