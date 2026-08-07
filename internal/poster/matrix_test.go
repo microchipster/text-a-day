@@ -147,6 +147,45 @@ func TestMatrixPosterCreatesPublicSpace(t *testing.T) {
 	}
 }
 
+func TestMatrixPosterReplacesStalePublicSpace(t *testing.T) {
+	var deletedAlias, createdSpace bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/directory/room/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!stale-space"})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/state/m.room.canonical_alias/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$alias"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.power_levels/"):
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"errcode": "M_NOT_FOUND", "error": "Event not found"})
+		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/directory/room/"):
+			deletedAlias = true
+			_ = json.NewEncoder(w).Encode(map[string]string{})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/createRoom":
+			createdSpace = true
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!new-space"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+
+	spaceID, err := poster.EnsureSpace(context.Background(), "textaday-daily-streams", "Text a day")
+	if err != nil {
+		t.Fatalf("ensure space: %v", err)
+	}
+	if spaceID != "!new-space" || !deletedAlias || !createdSpace {
+		t.Fatalf("stale space was not replaced: id=%q deleted_alias=%v created_space=%v", spaceID, deletedAlias, createdSpace)
+	}
+}
+
 func TestMatrixPosterRepairsPinnedPublicRoom(t *testing.T) {
 	var powerLevels map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -241,24 +241,36 @@ func (p *MatrixPoster) EnsureSpace(ctx context.Context, name, displayName string
 		displayName = name
 	}
 	p.mu.Lock()
-	if id, ok := p.spaceIDs[name]; ok {
-		p.mu.Unlock()
-		if err := p.reconcilePublicSpace(ctx, id, p.publicAlias("space-"+name), displayName); err != nil {
-			return "", err
-		}
-		return id, nil
-	}
+	id, cached := p.spaceIDs[name]
 	p.mu.Unlock()
+	if cached {
+		if err := p.reconcilePublicSpace(ctx, id, p.publicAlias("space-"+name), displayName); err != nil {
+			if !errors.Is(err, mautrix.MNotFound) {
+				return "", err
+			}
+			p.mu.Lock()
+			delete(p.spaceIDs, name)
+			p.mu.Unlock()
+		} else {
+			return id, nil
+		}
+	}
 	alias := p.publicAlias("space-" + name)
 	if resolved, err := p.client.ResolveAlias(ctx, alias); err == nil {
 		roomID := resolved.RoomID.String()
-		p.mu.Lock()
-		p.spaceIDs[name] = roomID
-		p.mu.Unlock()
 		if err := p.reconcilePublicSpace(ctx, roomID, alias, displayName); err != nil {
-			return "", err
+			if !errors.Is(err, mautrix.MNotFound) {
+				return "", err
+			}
+			if _, deleteErr := p.client.DeleteAlias(ctx, alias); deleteErr != nil && !errors.Is(deleteErr, mautrix.MNotFound) {
+				return "", fmt.Errorf("remove stale public space alias %s: %w", alias, deleteErr)
+			}
+		} else {
+			p.mu.Lock()
+			p.spaceIDs[name] = roomID
+			p.mu.Unlock()
+			return roomID, nil
 		}
-		return roomID, nil
 	}
 	roomID, err := p.client.CreateRoom(ctx, p.publicRoomRequest(displayName, "m.space", publicAliasLocalpart(alias)))
 	if err != nil {
