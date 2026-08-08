@@ -1351,17 +1351,85 @@ func (h *matrixCryptoHelper) ShareGroupSession(ctx context.Context, roomID id.Ro
 			return fmt.Errorf("failed to prepare group session resharing: %w", err)
 		}
 	}
-	if err := h.machine.ShareGroupSession(ctx, roomID, users); err != nil {
-		// A stale device list or outbound session can strand a new DM. Refresh
-		// keys and retry once without deleting inbound room-key history.
+	shareErr := h.machine.ShareGroupSession(ctx, roomID, users)
+	if shareErr == nil {
+		shareErr = h.verifyGroupSessionShared(ctx, roomID, users)
+	}
+	if shareErr == nil {
+		return nil
+	}
+
+	// Mautrix can return nil after rejecting every claimed one-time key. Reset
+	// cached device lists and reclaim keys several times, but never accept an
+	// invalid OTK signature.
+	for attempt := 1; attempt <= 3; attempt++ {
 		if removeErr := h.machine.CryptoStore.RemoveOutboundGroupSession(ctx, roomID); removeErr != nil {
-			return fmt.Errorf("failed to share group session: %w (failed to reset outbound session: %v)", err, removeErr)
+			return fmt.Errorf("failed to share group session: %w (failed to reset outbound session: %v)", shareErr, removeErr)
 		}
-		if _, fetchErr := h.machine.FetchKeys(ctx, users, true); fetchErr != nil {
-			return fmt.Errorf("failed to share group session: %w (failed to refresh device keys: %v)", err, fetchErr)
+		if refreshErr := h.refreshDeviceKeys(ctx, users); refreshErr != nil {
+			shareErr = fmt.Errorf("failed to refresh device keys: %w", refreshErr)
+			continue
 		}
 		if retryErr := h.machine.ShareGroupSession(ctx, roomID, users); retryErr != nil {
-			return fmt.Errorf("failed to share group session after device-key refresh: %w", retryErr)
+			shareErr = retryErr
+			continue
+		}
+		if verifyErr := h.verifyGroupSessionShared(ctx, roomID, users); verifyErr == nil {
+			return nil
+		} else {
+			shareErr = verifyErr
+		}
+		if attempt == 3 {
+			break
+		}
+	}
+	return fmt.Errorf("failed to share group session after device-key refresh attempts: %w", shareErr)
+}
+
+func (h *matrixCryptoHelper) refreshDeviceKeys(ctx context.Context, users []id.UserID) error {
+	for _, userID := range users {
+		if userID == h.machine.Client.UserID {
+			continue
+		}
+		if err := h.machine.CryptoStore.PutDevices(ctx, userID, map[id.DeviceID]*id.Device{}); err != nil {
+			return fmt.Errorf("clear cached devices for %s: %w", userID, err)
+		}
+	}
+	if _, err := h.machine.FetchKeys(ctx, users, true); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (h *matrixCryptoHelper) verifyGroupSessionShared(ctx context.Context, roomID id.RoomID, users []id.UserID) error {
+	session, err := h.machine.CryptoStore.GetOutboundGroupSession(ctx, roomID)
+	if err != nil {
+		return fmt.Errorf("get outbound group session after sharing: %w", err)
+	}
+	if session == nil {
+		return fmt.Errorf("outbound group session disappeared after sharing")
+	}
+	for _, userID := range users {
+		if userID == h.machine.Client.UserID {
+			continue
+		}
+		devices, err := h.machine.CryptoStore.GetDevices(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("get devices for %s after sharing: %w", userID, err)
+		}
+		shared := false
+		for _, device := range devices {
+			isShared, err := h.machine.CryptoStore.IsOutboundGroupSessionShared(ctx, userID, device.IdentityKey, session.ID())
+			if err != nil {
+				return fmt.Errorf("check share state for %s: %w", userID, err)
+			}
+			if isShared {
+				shared = true
+				break
+			}
+		}
+		if !shared {
+			return fmt.Errorf("no usable Olm session for %s after sharing Megolm session", userID)
 		}
 	}
 	return nil

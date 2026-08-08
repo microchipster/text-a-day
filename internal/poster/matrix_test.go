@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -497,6 +498,48 @@ func TestMatrixPosterDiscoversAndPersistsPrivateDM(t *testing.T) {
 	defer poster.mu.Unlock()
 	if got := poster.dmUsers["!dm"]; got != "@user:example.com" {
 		t.Fatalf("discovered DM mapping = %q", got)
+	}
+}
+
+func TestMatrixPosterDetectsMissingMegolmDeviceShare(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	ctx := context.Background()
+	roomID := id.RoomID("!room")
+	userID := id.UserID("@user:example.com")
+	deviceID := id.DeviceID("USERDEVICE")
+	session, err := crypto.NewOutboundGroupSession(roomID, &event.EncryptionEventContent{Algorithm: id.AlgorithmMegolmV1})
+	if err != nil {
+		t.Fatalf("new outbound session: %v", err)
+	}
+	if err := poster.cryptoStore.AddOutboundGroupSession(ctx, session); err != nil {
+		t.Fatalf("store outbound session: %v", err)
+	}
+	if err := poster.cryptoStore.PutDevices(ctx, userID, map[id.DeviceID]*id.Device{
+		deviceID: {UserID: userID, DeviceID: deviceID, IdentityKey: "identity", SigningKey: "signing"},
+	}); err != nil {
+		t.Fatalf("store device: %v", err)
+	}
+	if err := poster.cryptoHelper.verifyGroupSessionShared(ctx, roomID, []id.UserID{poster.client.UserID, userID}); err == nil {
+		t.Fatal("missing device share was not detected")
+	}
+
+	if err := poster.cryptoStore.MarkOutboundGroupSessionShared(ctx, userID, "identity", session.ID()); err != nil {
+		t.Fatalf("mark outbound session shared: %v", err)
+	}
+	if err := poster.cryptoHelper.verifyGroupSessionShared(ctx, roomID, []id.UserID{poster.client.UserID, userID}); err != nil {
+		t.Fatalf("valid device share rejected: %v", err)
 	}
 }
 
