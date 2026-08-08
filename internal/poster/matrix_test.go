@@ -843,12 +843,65 @@ func TestMatrixPosterEnsuresShortDMName(t *testing.T) {
 	if roomID != "!dm" {
 		t.Fatalf("unexpected room ID %q", roomID)
 	}
+	for _, userID := range []id.UserID{"@bot:example.com", "@admin:example.com"} {
+		if err := poster.stateStore.SetMember(context.Background(), id.RoomID(roomID), userID, &event.MemberEventContent{Membership: event.MembershipJoin}); err != nil {
+			t.Fatalf("set DM member %s: %v", userID, err)
+		}
+	}
 	poster.RegisterDMRoom(roomID, "@admin:example.com")
 	if _, err := poster.EnsureDMRoom(context.Background(), "@admin:example.com"); err != nil {
 		t.Fatalf("reconcile DM: %v", err)
 	}
 	if len(names) != 2 || names[0] != "Text-a-day" || names[1] != "Text-a-day" {
 		t.Fatalf("unexpected room names: %v", names)
+	}
+}
+
+func TestMatrixPosterReplacesEmptyDMRoom(t *testing.T) {
+	var leftRoom, createdRoom atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/leave"):
+			leftRoom.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!stale"})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/createRoom":
+			createdRoom.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!fresh"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	poster.RegisterDMRoom("!stale", "@admin:example.com")
+	if err := poster.stateStore.SetMember(context.Background(), "!stale", "@bot:example.com", &event.MemberEventContent{Membership: event.MembershipJoin}); err != nil {
+		t.Fatalf("set bot membership: %v", err)
+	}
+
+	roomID, err := poster.EnsureDMRoom(context.Background(), "@admin:example.com")
+	if err != nil {
+		t.Fatalf("ensure replacement DM: %v", err)
+	}
+	if roomID != "!fresh" {
+		t.Fatalf("room ID = %q, want fresh room", roomID)
+	}
+	if leftRoom.Load() != 1 || createdRoom.Load() != 1 {
+		t.Fatalf("stale DM cleanup/create counts = %d/%d, want 1/1", leftRoom.Load(), createdRoom.Load())
+	}
+	poster.mu.Lock()
+	defer poster.mu.Unlock()
+	if _, ok := poster.dmUsers["!stale"]; ok {
+		t.Fatal("stale DM remained registered")
+	}
+	if poster.dmUsers["!fresh"] != "@admin:example.com" {
+		t.Fatalf("fresh DM mapping = %q", poster.dmUsers["!fresh"])
 	}
 }
 

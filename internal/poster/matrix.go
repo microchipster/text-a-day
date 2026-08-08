@@ -735,19 +735,27 @@ func (p *MatrixPoster) EnsureDMRoom(ctx context.Context, userID string) (string,
 func (p *MatrixPoster) ensureDMRoom(ctx context.Context, userID string, reuseExisting bool) (string, error) {
 	if reuseExisting {
 		p.mu.Lock()
+		var existingRoomID id.RoomID
 		for roomID, mappedUserID := range p.dmUsers {
 			if mappedUserID == userID {
-				p.mu.Unlock()
-				if _, err := p.client.SendStateEvent(ctx, roomID, event.StateRoomName, "", &event.RoomNameEventContent{Name: "Text-a-day"}); err != nil {
-					return "", err
-				}
-				if err := p.ensureEncryptionState(ctx, roomID); err != nil {
-					return "", err
-				}
-				return string(roomID), nil
+				existingRoomID = roomID
+				break
 			}
 		}
 		p.mu.Unlock()
+		if existingRoomID != "" {
+			if !p.isPrivateTwoPersonRoom(ctx, existingRoomID, id.UserID(userID)) {
+				p.retireDMRoom(ctx, existingRoomID)
+			} else {
+				if _, err := p.client.SendStateEvent(ctx, existingRoomID, event.StateRoomName, "", &event.RoomNameEventContent{Name: "Text-a-day"}); err != nil {
+					return "", err
+				}
+				if err := p.ensureEncryptionState(ctx, existingRoomID); err != nil {
+					return "", err
+				}
+				return string(existingRoomID), nil
+			}
+		}
 	}
 
 	room, err := p.client.CreateRoom(ctx, &mautrix.ReqCreateRoom{
@@ -777,6 +785,16 @@ func (p *MatrixPoster) ensureDMRoom(ctx context.Context, userID string, reuseExi
 		handler(roomID, userID)
 	}
 	return roomID, nil
+}
+
+func (p *MatrixPoster) retireDMRoom(ctx context.Context, roomID id.RoomID) {
+	p.mu.Lock()
+	delete(p.dmUsers, roomID)
+	delete(p.dmCandidates, roomID)
+	p.mu.Unlock()
+	if _, err := p.client.LeaveRoom(ctx, roomID); err != nil {
+		p.logger.Printf("matrix stale DM cleanup failed for %s: %v", roomID, err)
+	}
 }
 
 func (p *MatrixPoster) RegisterDMRoom(roomID, userID string) {
