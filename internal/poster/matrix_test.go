@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -496,6 +497,59 @@ func TestMatrixPosterDiscoversAndPersistsPrivateDM(t *testing.T) {
 	defer poster.mu.Unlock()
 	if got := poster.dmUsers["!dm"]; got != "@user:example.com" {
 		t.Fatalf("discovered DM mapping = %q", got)
+	}
+}
+
+func TestMatrixPosterRepairsPendingRoomKeyAfterEncryptedToDeviceEvent(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/keys/upload":
+			_ = json.NewEncoder(w).Encode(map[string]any{"one_time_key_counts": map[string]int{"signed_curve25519": 10}})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/keys/query":
+			_ = json.NewEncoder(w).Encode(map[string]any{"device_keys": map[string]any{}})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/sendToDevice/m.room_key_request/"):
+			requests.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	if err := poster.crypto.Load(context.Background()); err != nil {
+		t.Fatalf("load crypto: %v", err)
+	}
+	request := pendingRoomKeyRequest{
+		roomID:    "!dm",
+		senderKey: "sender-key",
+		sessionID: "session",
+		userID:    "@user:example.com",
+	}
+	poster.mu.Lock()
+	poster.roomKeyRequests[roomKeyRequestKey(request.roomID, request.senderKey, request.sessionID)] = request
+	poster.mu.Unlock()
+
+	poster.processCryptoSyncResponse(context.Background(), &mautrix.RespSync{
+		ToDevice: mautrix.SyncEventsList{Events: []*event.Event{{
+			Type:   event.ToDeviceEncrypted,
+			Sender: "@user:example.com",
+		}}},
+	}, "")
+
+	deadline := time.Now().Add(time.Second)
+	for requests.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if requests.Load() == 0 {
+		t.Fatal("encrypted to-device event did not retry pending room-key request")
 	}
 }
 

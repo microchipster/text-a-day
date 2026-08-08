@@ -44,16 +44,18 @@ type MatrixPoster struct {
 	publicAdmins   []id.UserID
 	dmAdmins       map[id.UserID]struct{}
 
-	mu           sync.Mutex
-	roomNames    map[id.RoomID]string
-	roomAliases  map[id.RoomID]string
-	spaceIDs     map[string]string
-	roomIDs      map[string]string
-	dmUsers      map[id.RoomID]string
-	dmCandidates map[id.RoomID]id.UserID
-	dmJoins      map[id.RoomID]struct{}
-	dmRecovery   map[id.RoomID]id.RoomID
-	olmRepairMu  sync.Mutex
+	mu              sync.Mutex
+	roomNames       map[id.RoomID]string
+	roomAliases     map[id.RoomID]string
+	spaceIDs        map[string]string
+	roomIDs         map[string]string
+	dmUsers         map[id.RoomID]string
+	dmCandidates    map[id.RoomID]id.UserID
+	dmJoins         map[id.RoomID]struct{}
+	dmRecovery      map[id.RoomID]id.RoomID
+	roomKeyRequests map[string]pendingRoomKeyRequest
+	olmRepairMu     sync.Mutex
+	lastOlmRepair   time.Time
 
 	startOnce sync.Once
 	stopOnce  sync.Once
@@ -141,23 +143,24 @@ func NewMatrixPoster(ctx context.Context, homeserver, accessToken, userID, pickl
 	client.Crypto = helper
 
 	poster := &MatrixPoster{
-		client:         client,
-		cryptoHelper:   helper,
-		crypto:         machine,
-		stateStore:     stateStore,
-		cryptoStore:    cryptoStore,
-		db:             db,
-		logger:         logger,
-		managementRoom: strings.TrimSpace(managementRoom),
-		roomNames:      map[id.RoomID]string{},
-		roomAliases:    map[id.RoomID]string{},
-		spaceIDs:       map[string]string{},
-		roomIDs:        map[string]string{},
-		dmUsers:        map[id.RoomID]string{},
-		dmCandidates:   map[id.RoomID]id.UserID{},
-		dmJoins:        map[id.RoomID]struct{}{},
-		dmRecovery:     map[id.RoomID]id.RoomID{},
-		dmAdmins:       map[id.UserID]struct{}{},
+		client:          client,
+		cryptoHelper:    helper,
+		crypto:          machine,
+		stateStore:      stateStore,
+		cryptoStore:     cryptoStore,
+		db:              db,
+		logger:          logger,
+		managementRoom:  strings.TrimSpace(managementRoom),
+		roomNames:       map[id.RoomID]string{},
+		roomAliases:     map[id.RoomID]string{},
+		spaceIDs:        map[string]string{},
+		roomIDs:         map[string]string{},
+		dmUsers:         map[id.RoomID]string{},
+		dmCandidates:    map[id.RoomID]id.UserID{},
+		dmJoins:         map[id.RoomID]struct{}{},
+		dmRecovery:      map[id.RoomID]id.RoomID{},
+		roomKeyRequests: map[string]pendingRoomKeyRequest{},
+		dmAdmins:        map[id.UserID]struct{}{},
 	}
 
 	return poster, nil
@@ -188,7 +191,7 @@ func (p *MatrixPoster) Start(ctx context.Context) error {
 		}
 		syncer.OnSync(p.client.DontProcessOldEvents)
 		syncer.OnEvent(p.client.StateStoreSyncHandler)
-		syncer.OnSync(p.crypto.ProcessSyncResponse)
+		syncer.OnSync(p.processCryptoSyncResponse)
 		syncer.OnEventType(event.StateRoomName, p.handleRoomNameEvent)
 		syncer.OnEventType(event.StateCanonicalAlias, p.handleRoomAliasEvent)
 		syncer.OnEventType(event.StateMember, p.handleRoomMemberEvent)
@@ -200,6 +203,28 @@ func (p *MatrixPoster) Start(ctx context.Context) error {
 		go p.runSyncLoop()
 	})
 	return startErr
+}
+
+type pendingRoomKeyRequest struct {
+	roomID    id.RoomID
+	senderKey id.SenderKey
+	sessionID id.SessionID
+	userID    id.UserID
+	deviceID  id.DeviceID
+}
+
+func (p *MatrixPoster) processCryptoSyncResponse(ctx context.Context, resp *mautrix.RespSync, since string) bool {
+	if p == nil || p.crypto == nil {
+		return true
+	}
+	ok := p.crypto.ProcessSyncResponse(ctx, resp, since)
+	for _, evt := range resp.ToDevice.Events {
+		if evt == nil || evt.Type != event.ToDeviceEncrypted || evt.Sender == p.client.UserID {
+			continue
+		}
+		go p.repairPendingRoomKeys(ctx, evt.Sender)
+	}
+	return ok
 }
 
 func (p *MatrixPoster) ensureOwnDeviceKeys(ctx context.Context) error {
@@ -943,7 +968,7 @@ func (p *MatrixPoster) decryptAndHandleMessage(ctx context.Context, evt *event.E
 		content, ok := evt.Content.Parsed.(*event.EncryptedEventContent)
 		if ok && content != nil {
 			if !p.crypto.WaitForSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, 3*time.Second) {
-				if requestErr := p.cryptoHelper.requestSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, evt.Sender, content.DeviceID); requestErr != nil {
+				if requestErr := p.requestRoomKey(ctx, evt.RoomID, content.SenderKey, content.SessionID, evt.Sender, content.DeviceID); requestErr != nil {
 					p.logger.Printf("matrix room key request failed for %s: %v", evt.RoomID, requestErr)
 				}
 				if p.crypto.WaitForSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, 22*time.Second) {
@@ -956,7 +981,7 @@ func (p *MatrixPoster) decryptAndHandleMessage(ctx context.Context, evt *event.E
 				if repairErr := p.repairOlm(ctx, evt.Sender); repairErr != nil {
 					p.logger.Printf("matrix Olm repair failed for %s: %v", evt.Sender, repairErr)
 				}
-				if requestErr := p.cryptoHelper.requestSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, evt.Sender, content.DeviceID); requestErr != nil {
+				if requestErr := p.requestRoomKey(ctx, evt.RoomID, content.SenderKey, content.SessionID, evt.Sender, content.DeviceID); requestErr != nil {
 					p.logger.Printf("matrix room key request after Olm repair failed for %s: %v", evt.RoomID, requestErr)
 				}
 				if p.crypto.WaitForSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, 22*time.Second) {
@@ -967,11 +992,75 @@ func (p *MatrixPoster) decryptAndHandleMessage(ctx context.Context, evt *event.E
 	}
 	if err != nil {
 		p.logger.Printf("matrix message decryption failed in %s: %v", evt.RoomID, err)
+		p.forgetRoomKeyRequestsForRoom(evt.RoomID)
 		p.recoverDM(ctx, evt.RoomID)
 		return
 	}
 	if decrypted != nil {
+		if content, ok := evt.Content.Parsed.(*event.EncryptedEventContent); ok && content != nil {
+			p.forgetRoomKeyRequest(evt.RoomID, content.SenderKey, content.SessionID)
+		}
 		p.handleMessageEvent(ctx, decrypted)
+	}
+}
+
+func roomKeyRequestKey(roomID id.RoomID, senderKey id.SenderKey, sessionID id.SessionID) string {
+	return string(roomID) + "\x00" + string(senderKey) + "\x00" + string(sessionID)
+}
+
+func (p *MatrixPoster) requestRoomKey(ctx context.Context, roomID id.RoomID, senderKey id.SenderKey, sessionID id.SessionID, userID id.UserID, deviceID id.DeviceID) error {
+	request := pendingRoomKeyRequest{
+		roomID:    roomID,
+		senderKey: senderKey,
+		sessionID: sessionID,
+		userID:    userID,
+		deviceID:  deviceID,
+	}
+	key := roomKeyRequestKey(roomID, senderKey, sessionID)
+	p.mu.Lock()
+	if p.roomKeyRequests == nil {
+		p.roomKeyRequests = make(map[string]pendingRoomKeyRequest)
+	}
+	p.roomKeyRequests[key] = request
+	p.mu.Unlock()
+	return p.cryptoHelper.requestSession(ctx, roomID, senderKey, sessionID, userID, deviceID)
+}
+
+func (p *MatrixPoster) forgetRoomKeyRequest(roomID id.RoomID, senderKey id.SenderKey, sessionID id.SessionID) {
+	p.mu.Lock()
+	delete(p.roomKeyRequests, roomKeyRequestKey(roomID, senderKey, sessionID))
+	p.mu.Unlock()
+}
+
+func (p *MatrixPoster) forgetRoomKeyRequestsForRoom(roomID id.RoomID) {
+	p.mu.Lock()
+	for key, request := range p.roomKeyRequests {
+		if request.roomID == roomID {
+			delete(p.roomKeyRequests, key)
+		}
+	}
+	p.mu.Unlock()
+}
+
+func (p *MatrixPoster) repairPendingRoomKeys(ctx context.Context, userID id.UserID) {
+	p.mu.Lock()
+	requests := make([]pendingRoomKeyRequest, 0)
+	for _, request := range p.roomKeyRequests {
+		if request.userID == userID {
+			requests = append(requests, request)
+		}
+	}
+	p.mu.Unlock()
+	if len(requests) == 0 {
+		return
+	}
+	if err := p.repairOlm(ctx, userID); err != nil {
+		p.logger.Printf("matrix Olm repair after encrypted to-device event failed for %s: %v", userID, err)
+	}
+	for _, request := range requests {
+		if err := p.cryptoHelper.requestSession(ctx, request.roomID, request.senderKey, request.sessionID, request.userID, request.deviceID); err != nil {
+			p.logger.Printf("matrix room key retry after Olm repair failed for %s: %v", request.roomID, err)
+		}
 	}
 }
 
@@ -982,6 +1071,13 @@ func (p *MatrixPoster) repairOlm(ctx context.Context, userID id.UserID) error {
 
 	p.olmRepairMu.Lock()
 	defer p.olmRepairMu.Unlock()
+	p.mu.Lock()
+	if !p.lastOlmRepair.IsZero() && time.Since(p.lastOlmRepair) < time.Minute {
+		p.mu.Unlock()
+		return nil
+	}
+	p.lastOlmRepair = time.Now()
+	p.mu.Unlock()
 
 	account := p.crypto.GetAccount()
 	if account == nil || account.Internal == nil {
