@@ -49,6 +49,46 @@ func TestMatrixPosterPostsMessage(t *testing.T) {
 	}
 }
 
+func TestMatrixPosterRequestsRoomKeysFromAllDevicesWhenDeviceIsUnknown(t *testing.T) {
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/sendToDevice/m.room_key_request/"):
+			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+
+	if err := poster.cryptoHelper.requestSession(context.Background(), "!room", "sender-key", "session", "@user:example.com", ""); err != nil {
+		t.Fatalf("request session: %v", err)
+	}
+	messages, ok := gotBody["messages"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing messages: %v", gotBody)
+	}
+	userMessages, ok := messages["@user:example.com"].(map[string]any)
+	if !ok || userMessages["*"] == nil {
+		t.Fatalf("room-key request did not target all user devices: %v", messages)
+	}
+	botMessages, ok := messages["@bot:example.com"].(map[string]any)
+	if !ok || botMessages["*"] == nil {
+		t.Fatalf("room-key request did not target all bot devices: %v", messages)
+	}
+}
+
 func TestMatrixPosterCreatesRoom(t *testing.T) {
 	var gotBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -456,6 +496,97 @@ func TestMatrixPosterDiscoversAndPersistsPrivateDM(t *testing.T) {
 	defer poster.mu.Unlock()
 	if got := poster.dmUsers["!dm"]; got != "@user:example.com" {
 		t.Fatalf("discovered DM mapping = %q", got)
+	}
+}
+
+func TestMatrixPosterRepairsOlmKeys(t *testing.T) {
+	var uploadedKeys int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/keys/upload":
+			var body struct {
+				OneTimeKeys map[string]any `json:"one_time_keys"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode key upload: %v", err)
+			}
+			uploadedKeys = len(body.OneTimeKeys)
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	if err := poster.crypto.Load(context.Background()); err != nil {
+		t.Fatalf("load crypto: %v", err)
+	}
+	if err := poster.repairOlm(context.Background(), ""); err != nil {
+		t.Fatalf("repair Olm: %v", err)
+	}
+	if uploadedKeys == 0 {
+		t.Fatal("Olm repair did not upload a fresh one-time key")
+	}
+}
+
+func TestMatrixPosterRepairsMismatchedOwnDeviceKeys(t *testing.T) {
+	var uploadedDeviceKeys atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/keys/query":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"device_keys": map[string]any{
+					"@bot:example.com": map[string]any{
+						"DEVICE": map[string]any{
+							"user_id":   "@bot:example.com",
+							"device_id": "DEVICE",
+							"keys": map[string]string{
+								"ed25519:DEVICE":    "stale-signing-key",
+								"curve25519:DEVICE": "stale-identity-key",
+							},
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/keys/upload":
+			var body struct {
+				DeviceKeys map[string]any `json:"device_keys"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode key upload: %v", err)
+			}
+			if len(body.DeviceKeys) > 0 {
+				uploadedDeviceKeys.Add(1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"one_time_key_counts": map[string]int{"signed_curve25519": 10}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	if err := poster.crypto.Load(context.Background()); err != nil {
+		t.Fatalf("load crypto: %v", err)
+	}
+	if err := poster.ensureOwnDeviceKeys(context.Background()); err != nil {
+		t.Fatalf("repair own device keys: %v", err)
+	}
+	if uploadedDeviceKeys.Load() != 1 {
+		t.Fatalf("device key upload count = %d, want 1", uploadedDeviceKeys.Load())
 	}
 }
 

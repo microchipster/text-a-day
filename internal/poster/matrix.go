@@ -53,6 +53,7 @@ type MatrixPoster struct {
 	dmCandidates map[id.RoomID]id.UserID
 	dmJoins      map[id.RoomID]struct{}
 	dmRecovery   map[id.RoomID]id.RoomID
+	olmRepairMu  sync.Mutex
 
 	startOnce sync.Once
 	stopOnce  sync.Once
@@ -173,6 +174,9 @@ func (p *MatrixPoster) Start(ctx context.Context) error {
 			startErr = err
 			return
 		}
+		if err := p.ensureOwnDeviceKeys(ctx); err != nil {
+			p.logger.Printf("matrix device-key verification failed: %v", err)
+		}
 		if err := p.crypto.ShareKeys(ctx, 0); err != nil {
 			p.logger.Printf("matrix key upload: %v", err)
 			go p.retryKeyUpload(ctx)
@@ -196,6 +200,39 @@ func (p *MatrixPoster) Start(ctx context.Context) error {
 		go p.runSyncLoop()
 	})
 	return startErr
+}
+
+func (p *MatrixPoster) ensureOwnDeviceKeys(ctx context.Context) error {
+	if p == nil || p.client == nil || p.crypto == nil {
+		return fmt.Errorf("matrix crypto is not initialized")
+	}
+	account := p.crypto.GetAccount()
+	if account == nil || account.Internal == nil {
+		return fmt.Errorf("matrix Olm account is not initialized")
+	}
+	resp, err := p.client.QueryKeys(ctx, &mautrix.ReqQueryKeys{
+		DeviceKeys: map[id.UserID]mautrix.DeviceIDList{
+			p.client.UserID: {p.client.DeviceID},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("failed to query own device keys: %w", err)
+	}
+	device, ok := resp.DeviceKeys[p.client.UserID][p.client.DeviceID]
+	if ok && device.Keys.GetEd25519(p.client.DeviceID) == account.SigningKey() && device.Keys.GetCurve25519(p.client.DeviceID) == account.IdentityKey() {
+		return nil
+	}
+
+	if ok {
+		p.logger.Printf("matrix device keys do not match persisted Olm account; re-uploading device keys")
+	} else {
+		p.logger.Printf("matrix device keys are missing; re-uploading device keys")
+	}
+	account.Shared = false
+	if err := p.crypto.ShareKeys(ctx, -1); err != nil {
+		return fmt.Errorf("failed to re-upload device keys: %w", err)
+	}
+	return nil
 }
 
 func (p *MatrixPoster) retryKeyUpload(ctx context.Context) {
@@ -906,12 +943,25 @@ func (p *MatrixPoster) decryptAndHandleMessage(ctx context.Context, evt *event.E
 		content, ok := evt.Content.Parsed.(*event.EncryptedEventContent)
 		if ok && content != nil {
 			if !p.crypto.WaitForSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, 3*time.Second) {
-				p.cryptoHelper.RequestSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, evt.Sender, content.DeviceID)
+				if requestErr := p.cryptoHelper.requestSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, evt.Sender, content.DeviceID); requestErr != nil {
+					p.logger.Printf("matrix room key request failed for %s: %v", evt.RoomID, requestErr)
+				}
 				if p.crypto.WaitForSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, 22*time.Second) {
 					decrypted, err = p.cryptoHelper.Decrypt(ctx, evt)
 				}
 			} else {
 				decrypted, err = p.cryptoHelper.Decrypt(ctx, evt)
+			}
+			if errors.Is(err, crypto.ErrNoSessionFound) {
+				if repairErr := p.repairOlm(ctx, evt.Sender); repairErr != nil {
+					p.logger.Printf("matrix Olm repair failed for %s: %v", evt.Sender, repairErr)
+				}
+				if requestErr := p.cryptoHelper.requestSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, evt.Sender, content.DeviceID); requestErr != nil {
+					p.logger.Printf("matrix room key request after Olm repair failed for %s: %v", evt.RoomID, requestErr)
+				}
+				if p.crypto.WaitForSession(ctx, evt.RoomID, content.SenderKey, content.SessionID, 22*time.Second) {
+					decrypted, err = p.cryptoHelper.Decrypt(ctx, evt)
+				}
 			}
 		}
 	}
@@ -923,6 +973,33 @@ func (p *MatrixPoster) decryptAndHandleMessage(ctx context.Context, evt *event.E
 	if decrypted != nil {
 		p.handleMessageEvent(ctx, decrypted)
 	}
+}
+
+func (p *MatrixPoster) repairOlm(ctx context.Context, userID id.UserID) error {
+	if p == nil || p.crypto == nil {
+		return fmt.Errorf("matrix crypto is not initialized")
+	}
+
+	p.olmRepairMu.Lock()
+	defer p.olmRepairMu.Unlock()
+
+	account := p.crypto.GetAccount()
+	if account == nil || account.Internal == nil {
+		return fmt.Errorf("matrix Olm account is not initialized")
+	}
+	if err := account.Internal.GenOneTimeKeys(1); err != nil {
+		return fmt.Errorf("failed to generate a fresh one-time key: %w", err)
+	}
+	if err := p.crypto.ShareKeys(ctx, -1); err != nil {
+		return fmt.Errorf("failed to upload fresh one-time keys: %w", err)
+	}
+	if userID == "" {
+		return nil
+	}
+	if _, err := p.crypto.FetchKeys(ctx, []id.UserID{userID}, true); err != nil {
+		return fmt.Errorf("failed to refresh device keys for %s: %w", userID, err)
+	}
+	return nil
 }
 
 func (p *MatrixPoster) recoverDM(ctx context.Context, roomID id.RoomID) {
@@ -1192,7 +1269,17 @@ func (h *matrixCryptoHelper) WaitForSession(ctx context.Context, roomID id.RoomI
 }
 
 func (h *matrixCryptoHelper) RequestSession(ctx context.Context, roomID id.RoomID, senderKey id.SenderKey, sessionID id.SessionID, userID id.UserID, deviceID id.DeviceID) {
-	_ = h.machine.SendRoomKeyRequest(ctx, roomID, senderKey, sessionID, "", map[id.UserID][]id.DeviceID{userID: []id.DeviceID{deviceID}})
+	_ = h.requestSession(ctx, roomID, senderKey, sessionID, userID, deviceID)
+}
+
+func (h *matrixCryptoHelper) requestSession(ctx context.Context, roomID id.RoomID, senderKey id.SenderKey, sessionID id.SessionID, userID id.UserID, deviceID id.DeviceID) error {
+	if deviceID == "" {
+		deviceID = "*"
+	}
+	return h.machine.SendRoomKeyRequest(ctx, roomID, senderKey, sessionID, "", map[id.UserID][]id.DeviceID{
+		userID:                  {deviceID},
+		h.machine.Client.UserID: {"*"},
+	})
 }
 
 func (h *matrixCryptoHelper) Init(ctx context.Context) error {
