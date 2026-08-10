@@ -309,6 +309,7 @@ func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.T
 		} else if changed {
 			choice = boosted
 		}
+		choice.Body = formatWordBody(choice)
 	}
 	return PreviewResult{Spec: spec, Candidate: choice, Decision: decision}, nil
 }
@@ -434,6 +435,9 @@ func (s *Service) postFallback(ctx context.Context, spec model.StreamSpec, choic
 	choice.Metadata = cloneMetadata(choice.Metadata)
 	choice.Metadata["fallback_warning"] = warning
 	choice.Messages = append([]string{warning}, choice.Messages...)
+	if s.isWordSource(spec) {
+		choice.Body = formatWordBody(choice)
+	}
 	if err := s.poster.Post(ctx, choice.AsPost(spec.ID, roomID)); err != nil {
 		return "", err
 	}

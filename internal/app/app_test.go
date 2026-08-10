@@ -20,11 +20,17 @@ import (
 func TestPreviewStream(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/chat/completions" {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"A useful summary."}}]}`))
+			return
+		}
 		_, _ = w.Write([]byte(`<html><body><output><id>text-a-day-001</id><title>Why the river matters</title><resume>The river is a recurring image, and the essay uses it to anchor memory.</resume><header>A small essay about attention and place.</header><content>Rivers keep moving even when we do not. The piece argues that attention is a form of stewardship.</content></output></body></html>`))
 	}))
 	defer server.Close()
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
+	cfg.TextADayOpenRouterAPIKey = "test-key"
+	cfg.TextADayOpenRouterBaseURL = server.URL + "/api/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "text-a-day",
 		Name: "Text A Day",
@@ -362,6 +368,39 @@ func TestRunStreamKeepsOriginalWordSentenceWhenBoostUnavailable(t *testing.T) {
 	}
 	if _, ok := memory.Posts[0].Metadata["sentence_original"]; ok {
 		t.Fatalf("did not expect original sentence marker when boost fails")
+	}
+}
+
+func TestFormatWordBodyRendersRichDictionaryEntry(t *testing.T) {
+	body := formatWordBody(model.Candidate{
+		Title: "ameliorate",
+		Body:  "to make something better\n\nGood habits can ameliorate a rough day.",
+		Metadata: map[string]string{
+			"meaning":      "to make something better",
+			"sentence":     "Good habits can ameliorate a rough day.",
+			"definition":   "to improve something harmful or unsatisfactory",
+			"etymology":    "from Latin melior, better",
+			"synonyms":     "improve, enhance, better",
+			"antonyms":     "worsen, impair",
+			"examples":     "The new policy ameliorated the burden.",
+			"translations": "French: ameliorer",
+			"rhymes":       "celebrate, create, elevate, relate, nominate, ornate, imitate, vibrate, extra-rhyme",
+		},
+	})
+	for _, want := range []string{
+		"Definition\nto improve something harmful or unsatisfactory",
+		"Etymology\nfrom Latin melior, better",
+		"Example sentence\nGood habits can ameliorate a rough day.",
+		"Thesaurus\nSynonyms: improve, enhance, better\nAntonyms: worsen, impair",
+		"Rhymes\ncelebrate, create, elevate, relate, nominate, ornate, imitate, vibrate",
+		"Translations\nFrench: ameliorer",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("rich word body missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "extra-rhyme") {
+		t.Fatalf("rhymes were not capped:\n%s", body)
 	}
 }
 

@@ -43,10 +43,10 @@ func TestMatrixPosterPostsMessage(t *testing.T) {
 		t.Fatalf("new poster: %v", err)
 	}
 	poster.client.Client = server.Client()
-	if err := poster.Post(context.Background(), model.Post{RoomID: "!room", Body: "World"}); err != nil {
+	if err := poster.Post(context.Background(), model.Post{RoomID: "!room", Title: "Heading", Body: "World"}); err != nil {
 		t.Fatalf("post: %v", err)
 	}
-	if gotBody["body"] != "World" {
+	if gotBody["body"] != "Heading\n\nWorld" {
 		t.Fatalf("unexpected body: %v", gotBody)
 	}
 }

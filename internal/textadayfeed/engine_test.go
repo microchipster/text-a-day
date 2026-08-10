@@ -3,6 +3,7 @@ package textadayfeed
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,6 +14,12 @@ import (
 
 func TestEngineFetchParseAndCache(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/chat/completions" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": "Example Title summary."}}},
+			})
+			return
+		}
 		if got := r.URL.Query().Get("day"); got != "0706" {
 			t.Fatalf("unexpected day query: %s", got)
 		}
@@ -20,7 +27,7 @@ func TestEngineFetchParseAndCache(t *testing.T) {
 	}))
 	defer server.Close()
 
-	engine, err := New(t.TempDir(), server.URL, Options{}, server.Client(), nil)
+	engine, err := New(t.TempDir(), server.URL, Options{OpenRouterAPIKey: "test-key", OpenRouterBaseURL: server.URL + "/api/v1"}, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
@@ -34,8 +41,17 @@ func TestEngineFetchParseAndCache(t *testing.T) {
 	if result.Document.Fields["title"] != "Example Title" {
 		t.Fatalf("unexpected title: %#v", result.Document.Fields)
 	}
+	if engine.openRouterModel != DefaultOpenRouterModel {
+		t.Fatalf("unexpected default OpenRouter model: %q", engine.openRouterModel)
+	}
 	if len(result.Messages) != 5 {
 		t.Fatalf("expected 5 messages, got %d", len(result.Messages))
+	}
+	if !strings.HasPrefix(result.Messages[0], "Text of the day:\n\n") || !strings.Contains(result.Messages[0], "Details") {
+		t.Fatalf("unexpected details formatting: %q", result.Messages[0])
+	}
+	if strings.Contains(result.Messages[1], "resume. More\n") {
+		t.Fatalf("resume still uses narrow wrapping: %q", result.Messages[1])
 	}
 	if !strings.Contains(result.Messages[4], "Example Title") {
 		t.Fatalf("unexpected summary message: %q", result.Messages[4])
@@ -65,6 +81,21 @@ func TestEngineSummarizesViaOpenRouter(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Fatalf("decode summary request: %v", err)
 			}
+			if req["model"] != "test-model" {
+				t.Fatalf("unexpected model: %#v", req["model"])
+			}
+			messages, ok := req["messages"].([]any)
+			if !ok || len(messages) != 2 {
+				t.Fatalf("unexpected chat messages: %#v", req["messages"])
+			}
+			userMessage, ok := messages[1].(map[string]any)
+			userContent, contentOK := userMessage["content"].(string)
+			if !ok || !contentOK || !strings.Contains(userContent, "Example Title") || !strings.Contains(userContent, "SOURCE ENTRY") {
+				t.Fatalf("summary prompt is not grounded in source entry: %#v", messages[1])
+			}
+			if strings.Contains(userContent, "THEATER") {
+				t.Fatalf("summary prompt contains unrelated content: %q", userContent)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []map[string]any{{"message": map[string]any{"content": "OpenRouter summary."}}},
 			})
@@ -87,5 +118,69 @@ func TestEngineSummarizesViaOpenRouter(t *testing.T) {
 	}
 	if !strings.Contains(result.Messages[4], "OpenRouter summary.") {
 		t.Fatalf("unexpected summary message: %q", result.Messages[4])
+	}
+}
+
+func TestEngineRequiresOpenRouterAPIKey(t *testing.T) {
+	fetched := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetched = true
+	}))
+	defer server.Close()
+
+	engine, err := New(t.TempDir(), server.URL, Options{}, server.Client(), nil)
+	if err != nil {
+		t.Fatalf("new engine: %v", err)
+	}
+	defer engine.Close()
+
+	_, err = engine.Inspect(context.Background(), time.Date(2026, 7, 6, 0, 0, 0, 0, time.UTC))
+	if !errors.Is(err, errOpenRouterAPIKeyRequired) {
+		t.Fatalf("expected missing API key error, got %v", err)
+	}
+	if fetched {
+		t.Fatal("source fetched without an OpenRouter API key")
+	}
+}
+
+func TestEngineUsesUnavailableSummaryWhenOpenRouterFails(t *testing.T) {
+	completionCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/", "/pilot":
+			_, _ = w.Write([]byte(`<html><body><output><id>demo-1</id><title>Example Title</title><author>Alice</author><resume>First line.</resume><header>Header text.</header><content>Content line.</content></output></body></html>`))
+		case "/api/v1/chat/completions":
+			completionCalls++
+			http.Error(w, "upstream unavailable", http.StatusBadGateway)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	engine, err := New(t.TempDir(), server.URL, Options{OpenRouterAPIKey: "test-key", OpenRouterBaseURL: server.URL + "/api/v1"}, server.Client(), nil)
+	if err != nil {
+		t.Fatalf("new engine: %v", err)
+	}
+	defer engine.Close()
+
+	day := time.Date(2026, 7, 6, 0, 0, 0, 0, time.UTC)
+	result, err := engine.Inspect(context.Background(), day)
+	if err != nil {
+		t.Fatalf("inspect with unavailable OpenRouter: %v", err)
+	}
+	last := result.Messages[len(result.Messages)-1]
+	if !strings.Contains(last, unavailableSummary) {
+		t.Fatalf("missing unavailable summary: %q", last)
+	}
+	if strings.Contains(last, "Example Title") {
+		t.Fatalf("used local summary fallback: %q", last)
+	}
+
+	if _, err := engine.Inspect(context.Background(), day); err != nil {
+		t.Fatalf("second inspect: %v", err)
+	}
+	if completionCalls != 2 {
+		t.Fatalf("expected retry after unavailable summary, got %d completion calls", completionCalls)
 	}
 }

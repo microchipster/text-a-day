@@ -11,10 +11,14 @@ import (
 type fakeControlPlane struct {
 	streams []model.StreamSpec
 	status  model.Status
+	runIDs  *[]string
 }
 
 func (f fakeControlPlane) Status() model.Status { return f.status }
-func (f fakeControlPlane) RunStream(context.Context, string, time.Time) (string, error) {
+func (f fakeControlPlane) RunStream(_ context.Context, streamID string, _ time.Time) (string, error) {
+	if f.runIDs != nil {
+		*f.runIDs = append(*f.runIDs, streamID)
+	}
 	return "ran", nil
 }
 func (f fakeControlPlane) RecentSelections(string, int) []model.SelectionRecord { return nil }
@@ -123,13 +127,17 @@ func TestHandleInvite(t *testing.T) {
 }
 
 func TestHandleAgain(t *testing.T) {
-	h := New(fakeControlPlane{streams: []model.StreamSpec{{ID: "quote-of-the-day"}}})
+	runIDs := []string{}
+	h := New(fakeControlPlane{streams: []model.StreamSpec{{ID: "quote-of-the-day"}}, runIDs: &runIDs})
 	output, err := h.Handle(context.Background(), "again quote-of-the-day", time.Now())
 	if err != nil {
 		t.Fatalf("handle: %v", err)
 	}
 	if output != "ran" {
 		t.Fatalf("unexpected output: %q", output)
+	}
+	if len(runIDs) != 1 || runIDs[0] != "quote-of-the-day" {
+		t.Fatalf("expected one run for pointed stream, got %v", runIDs)
 	}
 }
 

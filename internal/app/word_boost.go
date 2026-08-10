@@ -130,6 +130,100 @@ func applyWordSentenceBoost(candidate model.Candidate, sentence string) model.Ca
 	return boosted
 }
 
+func formatWordBody(candidate model.Candidate) string {
+	metadata := candidate.Metadata
+	definition := firstWordMetadata(metadata, "definition", "meaning")
+	sentence := strings.TrimSpace(metadata["sentence"])
+	if sentence == "" {
+		parts := strings.Split(candidate.Body, "\n\n")
+		if len(parts) > 1 {
+			sentence = strings.TrimSpace(parts[len(parts)-1])
+		}
+	}
+
+	sections := make([]string, 0, 7)
+	if definition != "" {
+		sections = append(sections, "Definition\n"+definition)
+	}
+	if meaning := strings.TrimSpace(metadata["meaning"]); meaning != "" && meaning != definition {
+		sections = append(sections, "Meaning\n"+meaning)
+	}
+	if etymology := strings.TrimSpace(metadata["etymology"]); etymology != "" {
+		sections = append(sections, "Etymology\n"+etymology)
+	}
+	if sentence != "" {
+		sections = append(sections, "Example sentence\n"+sentence)
+	}
+	if thesaurus := formatThesaurus(metadata); thesaurus != "" {
+		sections = append(sections, "Thesaurus\n"+thesaurus)
+	}
+	if examples := compactWordList(metadata["examples"], 2, 320); examples != "" && examples != sentence {
+		sections = append(sections, "More examples\n"+examples)
+	}
+	if rhymes := compactWordList(metadata["rhymes"], 8, 180); rhymes != "" {
+		sections = append(sections, "Rhymes\n"+rhymes)
+	}
+	if translations := compactWordList(metadata["translations"], 4, 240); translations != "" {
+		sections = append(sections, "Translations\n"+translations)
+	}
+	if len(sections) == 0 {
+		return strings.TrimSpace(candidate.Body)
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+func firstWordMetadata(metadata map[string]string, keys ...string) string {
+	for _, key := range keys {
+		if value := strings.TrimSpace(metadata[key]); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func formatThesaurus(metadata map[string]string) string {
+	parts := make([]string, 0, 2)
+	if synonyms := compactWordList(metadata["synonyms"], 8, 180); synonyms != "" {
+		parts = append(parts, "Synonyms: "+synonyms)
+	}
+	if antonyms := compactWordList(metadata["antonyms"], 6, 140); antonyms != "" {
+		parts = append(parts, "Antonyms: "+antonyms)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func compactWordList(raw string, maxItems, maxChars int) string {
+	if maxItems <= 0 || maxChars <= 0 {
+		return ""
+	}
+	items := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' || r == '\n' || r == '|' })
+	result := make([]string, 0, minInt(len(items), maxItems))
+	used := 0
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		extra := len(item)
+		if len(result) > 0 {
+			extra++
+		}
+		if len(result) >= maxItems || used+extra > maxChars {
+			break
+		}
+		result = append(result, item)
+		used += extra
+	}
+	return strings.Join(result, ", ")
+}
+
+func minInt(left, right int) int {
+	if left < right {
+		return left
+	}
+	return right
+}
+
 func wordBoostPrompt(spec model.StreamSpec, candidate model.Candidate) string {
 	var builder strings.Builder
 	builder.WriteString("Write one vivid example sentence for this vocabulary word.\n")

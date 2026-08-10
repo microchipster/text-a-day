@@ -23,8 +23,14 @@ import (
 )
 
 const DefaultBaseURL = "https://www.itssauquet.com/pilot"
-const DefaultOpenRouterModel = "openai/gpt-5-mini"
+const DefaultOpenRouterModel = "deepseek/deepseek-v4-flash-latest"
 const DefaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
+
+const summaryPromptVersion = 2
+const textADayHeaderWidth = 42
+const unavailableSummary = "AI summary unavailable."
+
+var errOpenRouterAPIKeyRequired = errors.New("text-a-day OpenRouter API key is required")
 
 type Options struct {
 	OpenRouterAPIKey  string
@@ -56,16 +62,17 @@ type CacheRecord struct {
 }
 
 type Document struct {
-	DayKey    string            `json:"day_key"`
-	SourceURL string            `json:"source_url"`
-	Fields    map[string]string `json:"fields"`
-	Details   string            `json:"details"`
-	Resume    string            `json:"resume"`
-	Header    string            `json:"header"`
-	Content   string            `json:"content"`
-	Summary   string            `json:"summary"`
-	Messages  []string          `json:"messages"`
-	Cache     CacheRecord       `json:"cache"`
+	DayKey               string            `json:"day_key"`
+	SourceURL            string            `json:"source_url"`
+	Fields               map[string]string `json:"fields"`
+	Details              string            `json:"details"`
+	Resume               string            `json:"resume"`
+	Header               string            `json:"header"`
+	Content              string            `json:"content"`
+	Summary              string            `json:"summary"`
+	SummaryPromptVersion int               `json:"summary_prompt_version"`
+	Messages             []string          `json:"messages"`
+	Cache                CacheRecord       `json:"cache"`
 }
 
 type Rendered struct {
@@ -146,6 +153,9 @@ func (e *Engine) Inspect(ctx context.Context, day time.Time) (Rendered, error) {
 }
 
 func (e *Engine) Load(ctx context.Context, day time.Time) (Document, error) {
+	if err := e.requireOpenRouterAPIKey(); err != nil {
+		return Document{}, err
+	}
 	key := dayKey(day)
 	cachePath := e.cachePath(day)
 	if row, err := e.lookup(ctx, key); err == nil && row.HTML != "" && fileHasResume(row.HTML) {
@@ -181,6 +191,9 @@ func (e *Engine) Load(ctx context.Context, day time.Time) (Document, error) {
 }
 
 func (e *Engine) Refresh(ctx context.Context, day time.Time) (Document, error) {
+	if err := e.requireOpenRouterAPIKey(); err != nil {
+		return Document{}, err
+	}
 	key := dayKey(day)
 	cachePath := e.cachePath(day)
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
@@ -266,11 +279,11 @@ func (e *Engine) Clear(ctx context.Context) error {
 }
 
 func (e *Engine) Render(doc Document) Rendered {
+	if strings.TrimSpace(doc.Summary) == "" {
+		doc.Summary = unavailableSummary
+	}
 	messages := renderMessages(doc)
 	doc.Messages = append([]string(nil), messages...)
-	if doc.Summary == "" {
-		doc.Summary = summarize(doc)
-	}
 	doc.Cache.Title = doc.Fields["title"]
 	doc.Cache.Summary = doc.Summary
 	itemID := doc.DayKey
@@ -366,9 +379,9 @@ func ParseHTML(raw, dayKey, sourceURL string) (Document, error) {
 		doc.Fields["id"] = dayKey
 	}
 	doc.Details = buildDetails(doc.Fields)
-	doc.Resume = wrapText(doc.Fields["resume"], 30)
-	doc.Header = wrapText(doc.Fields["header"], 30)
-	doc.Content = wrapText(doc.Fields["content"], 30)
+	doc.Resume = strings.TrimSpace(doc.Fields["resume"])
+	doc.Header = strings.TrimSpace(doc.Fields["header"])
+	doc.Content = strings.TrimSpace(doc.Fields["content"])
 	doc.Cache = CacheRecord{
 		DayKey:    dayKey,
 		SourceURL: sourceURL,
@@ -382,27 +395,41 @@ func ParseHTML(raw, dayKey, sourceURL string) (Document, error) {
 }
 
 func (e *Engine) finalizeDocument(ctx context.Context, doc *Document) error {
-	if doc == nil || strings.TrimSpace(doc.Summary) != "" {
+	if doc == nil {
+		return nil
+	}
+	if strings.TrimSpace(doc.Summary) != "" && doc.Summary != unavailableSummary && doc.SummaryPromptVersion == summaryPromptVersion {
 		return nil
 	}
 	summary, err := e.generateSummary(ctx, *doc)
 	if err != nil {
-		if e.logger != nil {
-			e.logger.Printf("text-a-day summary fallback: %v", err)
+		if errors.Is(err, errOpenRouterAPIKeyRequired) {
+			return err
 		}
-		doc.Summary = summarize(*doc)
+		if e.logger != nil {
+			e.logger.Printf("text-a-day summary unavailable: %v", err)
+		}
+		doc.Summary = unavailableSummary
 	} else {
 		doc.Summary = summary
 	}
+	doc.SummaryPromptVersion = summaryPromptVersion
 	doc.Cache.Summary = doc.Summary
 	return nil
 }
 
 func (e *Engine) generateSummary(ctx context.Context, doc Document) (string, error) {
-	if strings.TrimSpace(e.openRouterAPIKey) == "" {
-		return summarize(doc), nil
+	if err := e.requireOpenRouterAPIKey(); err != nil {
+		return "", err
 	}
 	return e.summarizeViaOpenRouter(ctx, doc)
+}
+
+func (e *Engine) requireOpenRouterAPIKey() error {
+	if strings.TrimSpace(e.openRouterAPIKey) == "" {
+		return errOpenRouterAPIKeyRequired
+	}
+	return nil
 }
 
 type openRouterChatCompletionRequest struct {
@@ -433,7 +460,7 @@ func (e *Engine) summarizeViaOpenRouter(ctx context.Context, doc Document) (stri
 		TopP:        1,
 		MaxTokens:   180,
 		Messages: []openRouterChatMessage{
-			{Role: "system", Content: "You write brief, clear summaries for daily reading snippets. Keep the tone close to the source and avoid bullet lists."},
+			{Role: "system", Content: "You are a graduate-level English professor writing a short companion note for a daily text. Analyze only the source entry supplied by the user. Never invent or import text, names, scenes, facts, or context from another work. Return one short paragraph of plain text. Explain literary meaning and old-fashioned or poetic language for an educated non-specialist. Preserve intelligence and educational value; clarify and contextualize rather than repeat the source. Include an obvious useful lesson or fact only when directly relevant. Do not use quotation marks, headings, bullets, metadata, or a preamble. Keep it short, lively, and suitable for a large chat room."},
 			{Role: "user", Content: openRouterPrompt(doc)},
 		},
 	}
@@ -458,16 +485,11 @@ func openRouterPrompt(doc Document) string {
 		fields = map[string]string{}
 	}
 	payload := map[string]any{
-		"day_key":  doc.DayKey,
-		"fields":   fields,
-		"details":  doc.Details,
-		"resume":   doc.Resume,
-		"header":   doc.Header,
-		"content":  doc.Content,
-		"messages": doc.Messages,
+		"day_key": doc.DayKey,
+		"fields":  fields,
 	}
 	data, _ := json.MarshalIndent(payload, "", "  ")
-	return "Write an AI summary for this text-a-day entry. Keep it concise, readable, and faithful to the source. Return plain text only.\n\n" + string(data)
+	return "Write the companion summary for this Text A Day entry. Follow all instructions exactly and use only the source data between the delimiters.\n\n--- SOURCE ENTRY ---\n" + string(data) + "\n--- END SOURCE ENTRY ---"
 }
 
 func (e *Engine) openRouterRequest(ctx context.Context, payload any, out any) (*http.Response, error) {
@@ -522,23 +544,23 @@ func renderMessages(doc Document) []string {
 		if strings.TrimSpace(part.body) == "" {
 			continue
 		}
-		messages = append(messages, fmt.Sprintf("%s\n\n%s", part.label, strings.TrimSpace(part.body)))
+		message := fmt.Sprintf("%s\n\n%s", sectionHeader(part.label), strings.TrimSpace(part.body))
+		if part.label == "Details" {
+			message = "Text of the day:\n\n" + message
+		}
+		messages = append(messages, message)
 	}
 	return messages
 }
 
-func summarize(doc Document) string {
-	sections := []string{doc.Fields["title"], doc.Fields["author"], doc.Fields["category"], firstSentence(doc.Fields["content"])}
-	parts := make([]string, 0, len(sections))
-	for _, section := range sections {
-		if text := strings.TrimSpace(section); text != "" {
-			parts = append(parts, text)
-		}
+func sectionHeader(label string) string {
+	remaining := textADayHeaderWidth - len(label) - 2
+	if remaining < 2 {
+		return label
 	}
-	if len(parts) == 0 {
-		return "A text-a-day entry worth reading closely."
-	}
-	return strings.Join(parts, " • ")
+	left := remaining / 2
+	right := remaining - left
+	return strings.Repeat("-", left) + " " + label + " " + strings.Repeat("-", right)
 }
 
 func outputBlock(raw string) string {
@@ -597,68 +619,6 @@ func stripTags(raw string) string {
 		}
 	}
 	return buf.String()
-}
-
-func wrapText(text string, width int) string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return ""
-	}
-	paras := strings.Split(text, "\n")
-	out := make([]string, 0, len(paras))
-	for _, para := range paras {
-		para = strings.TrimSpace(para)
-		if para == "" {
-			continue
-		}
-		out = append(out, wrapParagraph(para, width))
-	}
-	return strings.Join(out, "\n\n")
-}
-
-func wrapParagraph(text string, width int) string {
-	words := strings.Fields(text)
-	if len(words) == 0 {
-		return ""
-	}
-	lines := make([]string, 0, len(words)/4+1)
-	var current strings.Builder
-	for _, word := range words {
-		if current.Len() == 0 {
-			current.WriteString(word)
-			continue
-		}
-		if current.Len()+1+len(word) > width {
-			lines = append(lines, current.String())
-			current.Reset()
-			current.WriteString(word)
-			continue
-		}
-		current.WriteString(" ")
-		current.WriteString(word)
-	}
-	if current.Len() > 0 {
-		lines = append(lines, current.String())
-	}
-	return strings.Join(lines, "\n")
-}
-
-func firstSentence(text string) string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return ""
-	}
-	for i, r := range text {
-		if r == '.' || r == '!' || r == '?' {
-			if i > 24 {
-				return strings.TrimSpace(text[:i+1])
-			}
-		}
-	}
-	if len(text) > 160 {
-		return strings.TrimSpace(text[:160]) + "..."
-	}
-	return text
 }
 
 func orderedFields() []string {
