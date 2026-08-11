@@ -59,6 +59,11 @@ func (c *CorpusSource) Candidates(ctx context.Context, state model.StreamState) 
 		if candidate.ItemID == "" {
 			continue
 		}
+		if NormalizeKind(c.Spec.Kind) == "quote_csv" || NormalizeKind(c.Spec.Kind) == "quote" {
+			if !ValidQuoteCandidate(candidate) {
+				continue
+			}
+		}
 		if shouldSkipCorpusCandidate(candidate, skipWords, c.Spec.Kind) {
 			continue
 		}
@@ -355,7 +360,7 @@ func (c *CorpusSource) recordToCandidate(index int, record []string) model.Candi
 	case "quote_csv", "quote":
 		quote := field(record, 1)
 		author := field(record, 2)
-		return model.Candidate{SourceID: c.Spec.Path, ItemID: itemID, Title: author, Body: quote, Weight: 1 + c.Spec.WeightBias, Metadata: map[string]string{"author": author}}
+		return model.Candidate{SourceID: c.Spec.Path, ItemID: itemID, Title: author, Body: formatQuoteBody(quote, author), Weight: 1 + c.Spec.WeightBias, Metadata: map[string]string{"author": author, "quote": quote}}
 	case "vocab_csv", "vocab":
 		word := field(record, 1)
 		meaning := field(record, 2)

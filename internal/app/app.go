@@ -299,6 +299,12 @@ func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.T
 	if err != nil {
 		return PreviewResult{}, err
 	}
+	if s.isQuoteSource(spec) {
+		candidates = attributableQuotes(candidates)
+		if len(candidates) == 0 {
+			return PreviewResult{}, fmt.Errorf("quote stream %q has no attributable quotes", spec.ID)
+		}
+	}
 	choice, decision, err := s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
 	if err != nil {
 		return PreviewResult{}, err
@@ -392,6 +398,12 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	if err != nil {
 		return "", err
 	}
+	if s.isQuoteSource(spec) {
+		candidates = attributableQuotes(candidates)
+		if len(candidates) == 0 {
+			return "", fmt.Errorf("quote stream %q has no attributable quotes", spec.ID)
+		}
+	}
 	post := choice.AsPost(spec.ID, roomID)
 	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
@@ -428,6 +440,9 @@ func (s *Service) fallbackCandidate(streamID string, cause error) (model.Candida
 }
 
 func (s *Service) postFallback(ctx context.Context, spec model.StreamSpec, choice model.Candidate, warning string, now time.Time) (string, error) {
+	if s.isQuoteSource(spec) && !feeds.ValidQuoteCandidate(choice) {
+		return "", fmt.Errorf("quote fallback for %s has no valid attribution", spec.ID)
+	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {
 		return "", err
@@ -453,6 +468,16 @@ func cloneMetadata(in map[string]string) map[string]string {
 		out[key] = value
 	}
 	return out
+}
+
+func attributableQuotes(candidates []model.Candidate) []model.Candidate {
+	filtered := make([]model.Candidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if feeds.ValidQuoteCandidate(candidate) {
+			filtered = append(filtered, candidate)
+		}
+	}
+	return filtered
 }
 
 func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string, error) {

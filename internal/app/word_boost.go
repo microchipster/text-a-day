@@ -143,33 +143,37 @@ func formatWordBody(candidate model.Candidate) string {
 
 	sections := make([]string, 0, 7)
 	if definition != "" {
-		sections = append(sections, "Definition\n"+definition)
+		sections = append(sections, wordSection("Definition", definition))
 	}
 	if meaning := strings.TrimSpace(metadata["meaning"]); meaning != "" && meaning != definition {
-		sections = append(sections, "Meaning\n"+meaning)
+		sections = append(sections, wordSection("Meaning", meaning))
 	}
 	if etymology := strings.TrimSpace(metadata["etymology"]); etymology != "" {
-		sections = append(sections, "Etymology\n"+etymology)
+		sections = append(sections, wordSection("Etymology", etymology))
 	}
 	if sentence != "" {
-		sections = append(sections, "Example sentence\n"+sentence)
+		sections = append(sections, wordSection("Example sentence", sentence))
 	}
 	if thesaurus := formatThesaurus(metadata); thesaurus != "" {
-		sections = append(sections, "Thesaurus\n"+thesaurus)
+		sections = append(sections, wordSection("Thesaurus", thesaurus))
 	}
 	if examples := compactWordList(metadata["examples"], 2, 320); examples != "" && examples != sentence {
-		sections = append(sections, "More examples\n"+examples)
+		sections = append(sections, wordSection("More examples", examples))
 	}
 	if rhymes := compactWordList(metadata["rhymes"], 8, 180); rhymes != "" {
-		sections = append(sections, "Rhymes\n"+rhymes)
+		sections = append(sections, wordSection("Rhymes", rhymes))
 	}
 	if translations := compactWordList(metadata["translations"], 4, 240); translations != "" {
-		sections = append(sections, "Translations\n"+translations)
+		sections = append(sections, wordSection("Translations", translations))
 	}
 	if len(sections) == 0 {
 		return strings.TrimSpace(candidate.Body)
 	}
 	return strings.Join(sections, "\n\n")
+}
+
+func wordSection(label, value string) string {
+	return "━━ " + label + " ━━\n" + strings.TrimSpace(value)
 }
 
 func firstWordMetadata(metadata map[string]string, keys ...string) string {

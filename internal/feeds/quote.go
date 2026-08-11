@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	"textaday/internal/model"
 )
@@ -64,7 +65,7 @@ func parseQuoteBlocks(raw, path string, weightBias float64) ([]model.Candidate, 
 		fields := parseFields(block)
 		quote := fieldValue(fields, "quote", "text", "body")
 		author := fieldValue(fields, "author", "by")
-		if quote == "" || author == "" {
+		if !validQuoteAttribution(quote, author) {
 			continue
 		}
 		if isDisabled(fields) {
@@ -74,7 +75,7 @@ func parseQuoteBlocks(raw, path string, weightBias float64) ([]model.Candidate, 
 		if itemID == "" {
 			itemID = fmt.Sprintf("%s-%d", baseName(path), i)
 		}
-		metadata := map[string]string{"author": author}
+		metadata := map[string]string{"author": author, "quote": quote}
 		for _, key := range sortedKeys(fields) {
 			if key == "quote" || key == "text" || key == "body" || key == "author" || key == "by" {
 				continue
@@ -214,10 +215,11 @@ func quoteCSVRecordToCandidate(record []string, path string, index int, weightBi
 	if itemID == "" {
 		itemID = fmt.Sprintf("%s-%d", baseName(path), index)
 	}
-	if quote == "" || author == "" {
+	if !validQuoteAttribution(quote, author) {
 		return model.Candidate{}, false
 	}
 	metadata["author"] = author
+	metadata["quote"] = quote
 	return model.Candidate{SourceID: path, ItemID: itemID, Title: author, Body: formatQuoteBody(quote, author), Weight: 1 + weightBias, Metadata: metadata}, true
 }
 
@@ -299,7 +301,145 @@ func formatQuoteBody(quote, author string) string {
 	if author == "" {
 		return quote
 	}
-	return quote + "\n\n- " + author
+	return "“" + quote + "”\n\n— " + author
+}
+
+// ValidQuoteCandidate rejects records whose attribution is missing, generic,
+// or merely repeats the quote text.
+func ValidQuoteCandidate(candidate model.Candidate) bool {
+	author := strings.TrimSpace(candidate.Metadata["author"])
+	quote := strings.TrimSpace(candidate.Metadata["quote"])
+	if quote == "" {
+		quote = candidate.Body
+		for _, marker := range []string{"\n\n— ", "\n\n- "} {
+			if index := strings.LastIndex(quote, marker); index >= 0 {
+				quote = quote[:index]
+				break
+			}
+		}
+	}
+	if author == "" {
+		author = strings.TrimSpace(candidate.Title)
+	}
+	return validQuoteAttribution(quote, author)
+}
+
+func validQuoteAttribution(quote, author string) bool {
+	rawQuote := quote
+	rawAuthor := author
+	quote = normalizeAttributionText(quote)
+	author = normalizeAttributionText(author)
+	if quote == "" || author == "" || isPlaceholderAttribution(author) {
+		return false
+	}
+	if quote == author {
+		return false
+	}
+	if len([]rune(author)) >= 4 && (strings.Contains(quote, author) || strings.Contains(author, quote)) {
+		return false
+	}
+	if similarAttributionWords(rawQuote, rawAuthor) {
+		return false
+	}
+	return !similarAttributionText(quote, author)
+}
+
+func similarAttributionWords(left, right string) bool {
+	leftWords := attributionWords(left)
+	rightWords := attributionWords(right)
+	if len(leftWords) == 0 || len(rightWords) == 0 {
+		return false
+	}
+	shorter := leftWords
+	longer := rightWords
+	if len(rightWords) < len(shorter) {
+		shorter, longer = rightWords, leftWords
+	}
+	matches := 0
+	for _, shortWord := range shorter {
+		for _, longWord := range longer {
+			if len(shortWord) < 4 || len(longWord) < 4 {
+				continue
+			}
+			prefix := 0
+			for prefix < len(shortWord) && prefix < len(longWord) && shortWord[prefix] == longWord[prefix] {
+				prefix++
+			}
+			if prefix >= 3 {
+				matches++
+				break
+			}
+		}
+	}
+	return matches > 0 && matches*3 >= len(shorter)*2
+}
+
+func attributionWords(value string) []string {
+	return strings.FieldsFunc(strings.ToLower(value), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+}
+
+func normalizeAttributionText(value string) string {
+	var normalized strings.Builder
+	for _, r := range strings.ToLower(value) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			normalized.WriteRune(r)
+		}
+	}
+	return normalized.String()
+}
+
+func isPlaceholderAttribution(value string) bool {
+	switch value {
+	case "unknown", "anonymous", "anon", "unattributed", "nonauthor", "none", "null", "na", "notavailable", "notspecified":
+		return true
+	default:
+		return len([]rune(value)) < 2
+	}
+}
+
+func similarAttributionText(left, right string) bool {
+	leftRunes := []rune(left)
+	rightRunes := []rune(right)
+	longer := len(leftRunes)
+	if len(rightRunes) > longer {
+		longer = len(rightRunes)
+	}
+	if longer < 8 {
+		return false
+	}
+	return attributionDistance(leftRunes, rightRunes)*4 <= longer
+}
+
+func attributionDistance(left, right []rune) int {
+	previous := make([]int, len(right)+1)
+	current := make([]int, len(right)+1)
+	for j := range previous {
+		previous[j] = j
+	}
+	for i, leftRune := range left {
+		current[0] = i + 1
+		for j, rightRune := range right {
+			cost := 0
+			if leftRune != rightRune {
+				cost = 1
+			}
+			current[j+1] = minDistance(current[j]+1, previous[j+1]+1, previous[j]+cost)
+		}
+		previous, current = current, previous
+	}
+	return previous[len(right)]
+}
+
+func minDistance(values ...int) int {
+	minimum := values[0]
+	for _, value := range values[1:] {
+		if value < minimum {
+			minimum = value
+		}
+	}
+	return minimum
 }
 
 func baseName(path string) string {

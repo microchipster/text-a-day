@@ -80,3 +80,45 @@ func TestQuoteSourceParsesHeaderCSVCorpus(t *testing.T) {
 		t.Fatalf("unexpected second body %q", got)
 	}
 }
+
+func TestQuoteSourceSkipsMissingAndRepeatedAttribution(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quotes.txt")
+	content := strings.Join([]string{
+		"id: exact",
+		"quote: Anger is ugliness!",
+		"author: anger is ugliness!",
+		"",
+		"---",
+		"",
+		"id: similar",
+		"quote: Angry is ugly",
+		"author: anger is ugliness!",
+		"",
+		"---",
+		"",
+		"id: missing",
+		"quote: A useful quote.",
+		"author: Unknown",
+		"",
+		"---",
+		"",
+		"id: good",
+		"quote: The future depends on what you do today.",
+		"author: Mahatma Gandhi",
+	}, "\n")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write corpus: %v", err)
+	}
+
+	source := QuoteSource{Spec: model.SourceSpec{Kind: "quote_text", Path: path}}
+	candidates, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatalf("candidates: %v", err)
+	}
+	if len(candidates) != 1 || candidates[0].ItemID != "good" {
+		t.Fatalf("unexpected attributable candidates: %+v", candidates)
+	}
+	if !strings.Contains(candidates[0].Body, "“The future depends") || !strings.Contains(candidates[0].Body, "— Mahatma Gandhi") {
+		t.Fatalf("unexpected quote formatting: %q", candidates[0].Body)
+	}
+}

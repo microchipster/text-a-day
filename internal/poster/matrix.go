@@ -819,10 +819,11 @@ func (p *MatrixPoster) SetDMRoomHandler(handler func(string, string)) {
 
 func (p *MatrixPoster) Post(ctx context.Context, post model.Post) error {
 	body := strings.TrimSpace(post.Body)
+	author := strings.TrimSpace(post.Metadata["author"])
 	if title := strings.TrimSpace(post.Title); title != "" {
 		if body == "" {
 			body = title
-		} else {
+		} else if !strings.EqualFold(title, author) {
 			body = title + "\n\n" + body
 		}
 	}

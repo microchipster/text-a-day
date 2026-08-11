@@ -51,6 +51,42 @@ func TestMatrixPosterPostsMessage(t *testing.T) {
 	}
 }
 
+func TestMatrixPosterDoesNotDuplicateQuoteAttribution(t *testing.T) {
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/send/m.room.message/") {
+			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$event"})
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	if err := poster.Post(context.Background(), model.Post{
+		RoomID:   "!room",
+		Title:    "Ada Lovelace",
+		Body:     "“A useful quote.”\n\n— Ada Lovelace",
+		Metadata: map[string]string{"author": "Ada Lovelace"},
+	}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	if gotBody["body"] != "“A useful quote.”\n\n— Ada Lovelace" {
+		t.Fatalf("unexpected attributed quote body: %v", gotBody["body"])
+	}
+}
+
 func TestMatrixPosterRequestsRoomKeysFromAllDevicesWhenDeviceIsUnknown(t *testing.T) {
 	var gotBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
