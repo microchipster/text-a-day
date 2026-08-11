@@ -27,7 +27,7 @@ func TestEngineFetchParseAndCache(t *testing.T) {
 	}))
 	defer server.Close()
 
-	engine, err := New(t.TempDir(), server.URL, Options{OpenRouterAPIKey: "test-key", OpenRouterBaseURL: server.URL + "/api/v1"}, server.Client(), nil)
+	engine, err := New(t.TempDir(), server.URL, Options{OpenRouterAPIKey: "test-key", OpenRouterModel: "test-model", OpenRouterBaseURL: server.URL + "/api/v1"}, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
@@ -40,9 +40,6 @@ func TestEngineFetchParseAndCache(t *testing.T) {
 	}
 	if result.Document.Fields["title"] != "Example Title" {
 		t.Fatalf("unexpected title: %#v", result.Document.Fields)
-	}
-	if engine.openRouterModel != DefaultOpenRouterModel {
-		t.Fatalf("unexpected default OpenRouter model: %q", engine.openRouterModel)
 	}
 	if len(result.Messages) != 5 {
 		t.Fatalf("expected 5 messages, got %d", len(result.Messages))
@@ -127,6 +124,42 @@ func TestEngineSummarizesViaOpenRouter(t *testing.T) {
 	}
 }
 
+func TestEngineHealthCheckUsesConfiguredModel(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatalf("decode health request: %v", err)
+		}
+		if request["model"] != "configured-model" {
+			t.Fatalf("unexpected health model: %#v", request["model"])
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": "OK"}}},
+		})
+	}))
+	defer server.Close()
+
+	engine, err := New(t.TempDir(), server.URL, Options{OpenRouterAPIKey: "test-key", OpenRouterModel: "configured-model", OpenRouterBaseURL: server.URL}, server.Client(), nil)
+	if err != nil {
+		t.Fatalf("new engine: %v", err)
+	}
+	defer engine.Close()
+	if err := engine.HealthCheck(context.Background()); err != nil {
+		t.Fatalf("health check: %v", err)
+	}
+}
+
+func TestEngineHealthCheckRequiresConfiguredModel(t *testing.T) {
+	engine, err := New(t.TempDir(), "https://example.com", Options{OpenRouterAPIKey: "test-key"}, nil, nil)
+	if err != nil {
+		t.Fatalf("new engine: %v", err)
+	}
+	defer engine.Close()
+	if err := engine.HealthCheck(context.Background()); !errors.Is(err, errOpenRouterModelRequired) {
+		t.Fatalf("expected model error, got %v", err)
+	}
+}
+
 func TestEngineRequiresOpenRouterAPIKey(t *testing.T) {
 	fetched := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +197,7 @@ func TestEngineUsesUnavailableSummaryWhenOpenRouterFails(t *testing.T) {
 	}))
 	defer server.Close()
 
-	engine, err := New(t.TempDir(), server.URL, Options{OpenRouterAPIKey: "test-key", OpenRouterBaseURL: server.URL + "/api/v1"}, server.Client(), nil)
+	engine, err := New(t.TempDir(), server.URL, Options{OpenRouterAPIKey: "test-key", OpenRouterModel: "test-model", OpenRouterBaseURL: server.URL + "/api/v1"}, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
@@ -186,7 +219,7 @@ func TestEngineUsesUnavailableSummaryWhenOpenRouterFails(t *testing.T) {
 	if _, err := engine.Inspect(context.Background(), day); err != nil {
 		t.Fatalf("second inspect: %v", err)
 	}
-	if completionCalls != openRouterMaxAttempts*2*2 {
+	if completionCalls != openRouterMaxAttempts*2 {
 		t.Fatalf("expected retry after unavailable summary, got %d completion calls", completionCalls)
 	}
 }

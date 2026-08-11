@@ -23,7 +23,6 @@ import (
 )
 
 const DefaultBaseURL = "https://www.itssauquet.com/pilot"
-const DefaultOpenRouterModel = "deepseek/deepseek-v4-flash-latest"
 const DefaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
 
 const summaryPromptVersion = 2
@@ -31,9 +30,9 @@ const textADayHeaderWidth = 42
 const unavailableSummary = "AI summary unavailable."
 const openRouterMaxAttempts = 3
 const openRouterRetryDelay = 250 * time.Millisecond
-const summaryFallbackModel = "openai/gpt-5-mini"
 
 var errOpenRouterAPIKeyRequired = errors.New("text-a-day OpenRouter API key is required")
+var errOpenRouterModelRequired = errors.New("text-a-day OpenRouter model is required")
 
 type Options struct {
 	OpenRouterAPIKey  string
@@ -102,9 +101,6 @@ func New(cacheDir, baseURL string, opts Options, client *http.Client, logger *lo
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
-	if opts.OpenRouterModel == "" {
-		opts.OpenRouterModel = DefaultOpenRouterModel
-	}
 	if opts.OpenRouterBaseURL == "" {
 		opts.OpenRouterBaseURL = DefaultOpenRouterBaseURL
 	}
@@ -137,7 +133,7 @@ func New(cacheDir, baseURL string, opts Options, client *http.Client, logger *lo
 		db.Close()
 		return nil, err
 	}
-	return &Engine{cacheDir: cacheDir, db: db, client: client, baseURL: baseURL, logger: logger, openRouterAPIKey: strings.TrimSpace(opts.OpenRouterAPIKey), openRouterModel: opts.OpenRouterModel, openRouterBaseURL: strings.TrimRight(opts.OpenRouterBaseURL, "/")}, nil
+	return &Engine{cacheDir: cacheDir, db: db, client: client, baseURL: baseURL, logger: logger, openRouterAPIKey: strings.TrimSpace(opts.OpenRouterAPIKey), openRouterModel: strings.TrimSpace(opts.OpenRouterModel), openRouterBaseURL: strings.TrimRight(strings.TrimSpace(opts.OpenRouterBaseURL), "/")}, nil
 }
 
 func (e *Engine) Close() error {
@@ -153,6 +149,28 @@ func (e *Engine) Inspect(ctx context.Context, day time.Time) (Rendered, error) {
 		return Rendered{}, err
 	}
 	return e.Render(doc), nil
+}
+
+func (e *Engine) HealthCheck(ctx context.Context) error {
+	if err := e.requireOpenRouterAPIKey(); err != nil {
+		return err
+	}
+	requestBody := openRouterChatCompletionRequest{
+		Model: e.openRouterModel,
+		Messages: []openRouterChatMessage{{
+			Role:    "user",
+			Content: "Reply with OK.",
+		}},
+		MaxTokens: 1,
+	}
+	var response openRouterChatCompletionResponse
+	if _, err := e.openRouterRequest(ctx, requestBody, &response); err != nil {
+		return fmt.Errorf("OpenRouter health check failed for model %q: %w", e.openRouterModel, err)
+	}
+	if len(response.Choices) == 0 {
+		return fmt.Errorf("OpenRouter health check returned no choices for model %q", e.openRouterModel)
+	}
+	return nil
 }
 
 func (e *Engine) Load(ctx context.Context, day time.Time) (Document, error) {
@@ -432,6 +450,9 @@ func (e *Engine) requireOpenRouterAPIKey() error {
 	if strings.TrimSpace(e.openRouterAPIKey) == "" {
 		return errOpenRouterAPIKeyRequired
 	}
+	if strings.TrimSpace(e.openRouterModel) == "" {
+		return errOpenRouterModelRequired
+	}
 	return nil
 }
 
@@ -457,37 +478,27 @@ type openRouterChatCompletionResponse struct {
 }
 
 func (e *Engine) summarizeViaOpenRouter(ctx context.Context, doc Document) (string, error) {
-	models := []string{e.openRouterModel}
-	if summaryFallbackModel != e.openRouterModel {
-		models = append(models, summaryFallbackModel)
+	requestBody := openRouterChatCompletionRequest{
+		Model:     e.openRouterModel,
+		MaxTokens: 512,
+		Messages: []openRouterChatMessage{
+			{Role: "system", Content: "You are a graduate-level English professor writing a short companion note for a daily text. Analyze only the source entry supplied by the user. Never invent or import text, names, scenes, facts, or context from another work. Return one short paragraph of plain text. Explain literary meaning and old-fashioned or poetic language for an educated non-specialist. Preserve intelligence and educational value; clarify and contextualize rather than repeat the source. Include an obvious useful lesson or fact only when directly relevant. Do not use quotation marks, headings, bullets, metadata, or a preamble. Keep it short, lively, and suitable for a large chat room."},
+			{Role: "user", Content: openRouterPrompt(doc)},
+		},
 	}
-	var lastErr error
-	for _, modelName := range models {
-		requestBody := openRouterChatCompletionRequest{
-			Model:     modelName,
-			MaxTokens: 512,
-			Messages: []openRouterChatMessage{
-				{Role: "system", Content: "You are a graduate-level English professor writing a short companion note for a daily text. Analyze only the source entry supplied by the user. Never invent or import text, names, scenes, facts, or context from another work. Return one short paragraph of plain text. Explain literary meaning and old-fashioned or poetic language for an educated non-specialist. Preserve intelligence and educational value; clarify and contextualize rather than repeat the source. Include an obvious useful lesson or fact only when directly relevant. Do not use quotation marks, headings, bullets, metadata, or a preamble. Keep it short, lively, and suitable for a large chat room."},
-				{Role: "user", Content: openRouterPrompt(doc)},
-			},
-		}
-		var response openRouterChatCompletionResponse
-		if _, err := e.openRouterRequest(ctx, requestBody, &response); err != nil {
-			lastErr = fmt.Errorf("model %s: %w", modelName, err)
-			continue
-		}
-		if len(response.Choices) == 0 {
-			lastErr = fmt.Errorf("model %s: openrouter response did not include choices", modelName)
-			continue
-		}
-		summary := strings.TrimSpace(response.Choices[0].Message.Content)
-		summary = strings.Trim(summary, "\"`")
-		if summary != "" {
-			return summary, nil
-		}
-		lastErr = fmt.Errorf("model %s: openrouter response was empty", modelName)
+	var response openRouterChatCompletionResponse
+	if _, err := e.openRouterRequest(ctx, requestBody, &response); err != nil {
+		return "", fmt.Errorf("model %s: %w", e.openRouterModel, err)
 	}
-	return "", lastErr
+	if len(response.Choices) == 0 {
+		return "", fmt.Errorf("model %s: openrouter response did not include choices", e.openRouterModel)
+	}
+	summary := strings.TrimSpace(response.Choices[0].Message.Content)
+	summary = strings.Trim(summary, "\"`")
+	if summary == "" {
+		return "", fmt.Errorf("model %s: openrouter response was empty", e.openRouterModel)
+	}
+	return summary, nil
 }
 
 func openRouterPrompt(doc Document) string {

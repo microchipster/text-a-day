@@ -222,6 +222,9 @@ func (s *Service) registerConfiguredStreams(ctx context.Context) error {
 }
 
 func (s *Service) Run(ctx context.Context) error {
+	if err := s.HealthCheck(ctx); err != nil {
+		return err
+	}
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	if _, err := s.RunDue(ctx, time.Now().UTC()); err != nil {
@@ -240,8 +243,33 @@ func (s *Service) Run(ctx context.Context) error {
 }
 
 func (s *Service) RunOnce(ctx context.Context, now time.Time) error {
+	if err := s.HealthCheck(ctx); err != nil {
+		return err
+	}
 	_, err := s.RunDue(ctx, now)
 	return err
+}
+
+func (s *Service) HealthCheck(ctx context.Context) error {
+	textHealthRequired := false
+	for _, spec := range s.config.Streams {
+		if !spec.Deployed() {
+			continue
+		}
+		if s.isTextADay(spec) || (s.isWordSource(spec) && strings.TrimSpace(s.config.TextADayOpenRouterAPIKey) != "") {
+			textHealthRequired = true
+			break
+		}
+	}
+	if textHealthRequired {
+		if err := s.textADay.HealthCheck(ctx); err != nil {
+			return err
+		}
+	}
+	if err := s.quoteJudgeHealthCheck(ctx); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (s *Service) RunDue(ctx context.Context, now time.Time) ([]string, error) {

@@ -9,6 +9,8 @@ import (
 
 func TestSaveLoadPreservesPinnedRoomID(t *testing.T) {
 	cfg := Default()
+	cfg.TextADayOpenRouterAPIKey = "test-key"
+	cfg.TextADayOpenRouterModel = "test-model"
 	cfg.Streams[1].Source.Path = "quotes.csv"
 	cfg.Streams[0].Room.RoomID = "!pinned:example.com"
 	path := filepath.Join(t.TempDir(), "textaday.json")
@@ -70,6 +72,8 @@ func TestValidateAcceptsFullMatrixAdminIDs(t *testing.T) {
 	cfg.MatrixUserID = "@textaday:example.com"
 	cfg.MatrixCryptoPickleKey = "pickle-key"
 	cfg.MatrixPublicAdminUserIDs = []string{"@alice:example.com"}
+	cfg.TextADayOpenRouterAPIKey = "test-key"
+	cfg.TextADayOpenRouterModel = "test-model"
 
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate full Matrix administrator ID: %v", err)

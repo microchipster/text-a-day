@@ -16,10 +16,8 @@ import (
 )
 
 const (
-	defaultQuoteJudgeModel         = "openai/gpt-5-nano"
-	defaultQuoteJudgeFallbackModel = "openrouter/free"
-	quoteJudgeMaxAttempts          = 3
-	quoteJudgeRetryDelay           = 250 * time.Millisecond
+	quoteJudgeMaxAttempts = 3
+	quoteJudgeRetryDelay  = 250 * time.Millisecond
 )
 
 type openRouterChatCompletionRequest struct {
@@ -57,12 +55,15 @@ func (s *Service) shouldSkipQuoteCandidate(ctx context.Context, spec model.Strea
 	if apiKey == "" {
 		return false, "", false, nil
 	}
+	if len(models) == 0 {
+		return false, "", false, errors.New("quote judge OpenRouter model is required")
+	}
 	prompt := quoteJudgePrompt(spec, candidate)
 	var lastErr error
 	for _, modelName := range models {
 		decision, err := s.requestQuoteDecision(ctx, apiKey, baseURL, modelName, prompt)
 		if err != nil {
-			lastErr = err
+			lastErr = fmt.Errorf("model %s: %w", modelName, err)
 			continue
 		}
 		return !decision.Approve, decision.Reason, true, nil
@@ -82,18 +83,45 @@ func (s *Service) quoteJudgeSettings() (string, string, []string) {
 	if baseURL == "" {
 		baseURL = textadayfeed.DefaultOpenRouterBaseURL
 	}
-	models := []string{strings.TrimSpace(s.config.QuoteOpenRouterModel)}
-	if models[0] == "" {
-		models[0] = defaultQuoteJudgeModel
+	model := strings.TrimSpace(s.config.QuoteOpenRouterModel)
+	if model == "" {
+		model = strings.TrimSpace(s.config.TextADayOpenRouterModel)
+	}
+	models := []string{}
+	if model != "" {
+		models = append(models, model)
 	}
 	fallback := strings.TrimSpace(s.config.QuoteOpenRouterFallback)
-	if fallback == "" {
-		fallback = defaultQuoteJudgeFallbackModel
-	}
-	if fallback != "" && fallback != models[0] {
+	if fallback != "" && (len(models) == 0 || fallback != models[0]) {
 		models = append(models, fallback)
 	}
 	return apiKey, baseURL, models
+}
+
+func (s *Service) quoteJudgeHealthCheck(ctx context.Context) error {
+	apiKey, baseURL, models := s.quoteJudgeSettings()
+	if apiKey == "" {
+		return nil
+	}
+	if len(models) == 0 {
+		return errors.New("quote judge OpenRouter model is required")
+	}
+	requestBody := openRouterChatCompletionRequest{
+		Model: models[0],
+		Messages: []openRouterChatMessage{{
+			Role:    "user",
+			Content: "Reply with OK.",
+		}},
+		MaxTokens: 1,
+	}
+	var response openRouterChatCompletionResponse
+	if err := s.openRouterChatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
+		return fmt.Errorf("OpenRouter quote judge health check failed for model %q: %w", models[0], err)
+	}
+	if len(response.Choices) == 0 {
+		return fmt.Errorf("OpenRouter quote judge health check returned no choices for model %q", models[0])
+	}
+	return nil
 }
 
 func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, modelName, prompt string) (quoteDecision, error) {

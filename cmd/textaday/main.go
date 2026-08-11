@@ -93,6 +93,16 @@ func main() {
 				logger.Fatalf("streams: %v", err)
 			}
 			return
+		case "health":
+			service, err := app.New(ctx, absoluteConfigOrDefault(configPath), logger)
+			if err != nil {
+				logger.Fatalf("initialize health check: %v", err)
+			}
+			if err := service.HealthCheck(ctx); err != nil {
+				logger.Fatalf("health check: %v", err)
+			}
+			fmt.Println("OpenRouter health check: ok")
+			return
 		case "list":
 			if err := runStreams(ctx, logger, previewConfigPath(configPath)); err != nil {
 				logger.Fatalf("list: %v", err)
@@ -332,8 +342,9 @@ func runTextADay(ctx context.Context, logger *log.Logger, configPath string, arg
 		return err
 	}
 	engine, err := textadayfeed.New(filepath.Join(cfg.DataDir, "text-a-day"), textADayURL(cfg), textadayfeed.Options{
-		OpenRouterAPIKey: cfg.TextADayOpenRouterAPIKey,
-		OpenRouterModel:  cfg.TextADayOpenRouterModel,
+		OpenRouterAPIKey:  cfg.TextADayOpenRouterAPIKey,
+		OpenRouterModel:   cfg.TextADayOpenRouterModel,
+		OpenRouterBaseURL: cfg.TextADayOpenRouterBaseURL,
 	}, nil, logger)
 	if err != nil {
 		return err

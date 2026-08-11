@@ -32,7 +32,7 @@ func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec,
 	}
 	modelName := strings.TrimSpace(s.config.TextADayOpenRouterModel)
 	if modelName == "" {
-		modelName = textadayfeed.DefaultOpenRouterModel
+		return candidate, false, errors.New("word OpenRouter model is required")
 	}
 	sentence, err := s.requestWordSentence(ctx, apiKey, baseURL, modelName, wordBoostPrompt(spec, candidate))
 	if err != nil {

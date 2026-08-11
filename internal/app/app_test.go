@@ -30,6 +30,7 @@ func TestPreviewStream(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.TextADayOpenRouterAPIKey = "test-key"
+	cfg.TextADayOpenRouterModel = "test-model"
 	cfg.TextADayOpenRouterBaseURL = server.URL + "/api/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "text-a-day",
@@ -109,6 +110,8 @@ func TestPinnedRoomIDIsPersistedAndUsed(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
+	cfg.TextADayOpenRouterAPIKey = "test-key"
+	cfg.TextADayOpenRouterModel = "test-model"
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "text-a-day",
 		Name: "Text A Day",

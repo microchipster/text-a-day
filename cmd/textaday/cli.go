@@ -17,6 +17,7 @@ var rootCommands = []struct {
 	{name: "list", summary: "alias for streams"},
 	{name: "next", summary: "preview the next item for a stream"},
 	{name: "streams", summary: "list configured streams"},
+	{name: "health", summary: "check configured OpenRouter services"},
 	{name: "text-a-day", summary: "inspect or refresh the legacy text-a-day feed"},
 }
 
@@ -31,6 +32,7 @@ func rootHelp() string {
 		"  textaday list",
 		"  textaday next [--json] [stream-id]",
 		"  textaday streams",
+		"  textaday health",
 		"  textaday text-a-day <inspect|render|fetch|cache|clear-cache> [date]",
 		"",
 		"Flags:",
