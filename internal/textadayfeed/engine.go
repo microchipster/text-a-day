@@ -133,6 +133,14 @@ func New(cacheDir, baseURL string, opts Options, client *http.Client, logger *lo
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec(`create table if not exists request_failures (
+		request_key text primary key,
+		retry_at text not null,
+		failures integer not null
+	)`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Engine{cacheDir: cacheDir, db: db, client: client, baseURL: baseURL, logger: logger, openRouterAPIKey: strings.TrimSpace(opts.OpenRouterAPIKey), openRouterModel: strings.TrimSpace(opts.OpenRouterModel), openRouterBaseURL: strings.TrimRight(strings.TrimSpace(opts.OpenRouterBaseURL), "/")}, nil
 }
 
@@ -221,25 +229,39 @@ func (e *Engine) Refresh(ctx context.Context, day time.Time) (Document, error) {
 		return Document{}, err
 	}
 	fetchURL := e.sourceURLFor(day)
+	blocked, err := e.webRequestBlocked(ctx, fetchURL)
+	if err != nil {
+		return Document{}, err
+	}
+	if blocked {
+		return Document{}, fmt.Errorf("text-a-day fetch is in failure backoff")
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
 	if err != nil {
 		return Document{}, err
 	}
 	resp, err := e.client.Do(request)
 	if err != nil {
+		_ = e.recordWebFailure(ctx, fetchURL)
 		return Document{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = e.recordWebFailure(ctx, fetchURL)
 		return Document{}, fmt.Errorf("fetch text-a-day: %s", resp.Status)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		_ = e.recordWebFailure(ctx, fetchURL)
 		return Document{}, err
 	}
 	raw := string(body)
 	if !fileHasResume(raw) {
+		_ = e.recordWebFailure(ctx, fetchURL)
 		return Document{}, errors.New("fetched text-a-day page did not contain Resume")
+	}
+	if err := e.clearWebFailure(ctx, fetchURL); err != nil {
+		return Document{}, err
 	}
 	if err := os.WriteFile(cachePath, body, 0o644); err != nil {
 		return Document{}, err
@@ -383,6 +405,45 @@ func (e *Engine) lookup(ctx context.Context, dayKey string) (cachedRow, error) {
 	}
 	row.FetchedAt, _ = time.Parse(time.RFC3339Nano, fetched)
 	return row, nil
+}
+
+func (e *Engine) webRequestBlocked(ctx context.Context, key string) (bool, error) {
+	var retryAt string
+	err := e.db.QueryRowContext(ctx, `select retry_at from request_failures where request_key = ?`, key).Scan(&retryAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	at, err := time.Parse(time.RFC3339Nano, retryAt)
+	if err != nil {
+		return false, nil
+	}
+	return time.Now().UTC().Before(at), nil
+}
+
+func (e *Engine) recordWebFailure(ctx context.Context, key string) error {
+	var failures int
+	err := e.db.QueryRowContext(ctx, `select failures from request_failures where request_key = ?`, key).Scan(&failures)
+	if errors.Is(err, sql.ErrNoRows) {
+		failures = 0
+	} else if err != nil {
+		return err
+	}
+	failures++
+	shift := failures
+	if shift > 5 {
+		shift = 5
+	}
+	retryAt := time.Now().UTC().Add(time.Minute * time.Duration(1<<shift)).Format(time.RFC3339Nano)
+	_, err = e.db.ExecContext(ctx, `insert into request_failures(request_key, retry_at, failures) values(?, ?, ?) on conflict(request_key) do update set retry_at=excluded.retry_at, failures=excluded.failures`, key, retryAt, failures)
+	return err
+}
+
+func (e *Engine) clearWebFailure(ctx context.Context, key string) error {
+	_, err := e.db.ExecContext(ctx, `delete from request_failures where request_key = ?`, key)
+	return err
 }
 
 func ParseHTML(raw, dayKey, sourceURL string) (Document, error) {

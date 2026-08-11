@@ -125,13 +125,22 @@ func (s *Service) quoteJudgeHealthCheck(ctx context.Context) error {
 }
 
 func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, modelName, prompt string) (quoteDecision, error) {
+	key := requestCacheKey("quote-judge", apiKey, baseURL, modelName, prompt)
+	if cached, ok, backoff := s.cachedRequest(key, cacheNow()); ok {
+		var decision quoteDecision
+		if err := json.Unmarshal([]byte(cached), &decision); err == nil {
+			return decision, nil
+		}
+	} else if backoff {
+		return quoteDecision{}, errors.New("quote judge request is in failure backoff")
+	}
 	requestBody := openRouterChatCompletionRequest{
 		Model:       modelName,
 		Temperature: 0,
 		TopP:        1,
 		MaxTokens:   120,
 		Messages: []openRouterChatMessage{
-			{Role: "system", Content: "You judge whether a quote is suitable for quote of the day. Reply with JSON only: {\"approve\":true|false,\"reason\":\"short reason\"}. If unsure, approve."},
+			{Role: "system", Content: "You judge whether text is a self-contained quote of the day. Reject narrative, scene setting, plot exposition, erotic passages, dialogue fragments, and book or chapter excerpts even when attribution is present. Approve unusual but self-contained insights. Reply with JSON only: {\"approve\":true|false,\"reason\":\"short reason\"}. If genuinely unsure, approve."},
 			{Role: "user", Content: prompt},
 		},
 	}
@@ -139,11 +148,19 @@ func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, mod
 	for attempt := 1; attempt <= quoteJudgeMaxAttempts; attempt++ {
 		var response openRouterChatCompletionResponse
 		if err := s.openRouterChatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
+			_ = s.cacheRequestFailure(key, cacheNow())
 			return quoteDecision{}, err
 		}
 		if len(response.Choices) == 0 {
 			lastErr = errors.New("openrouter response did not include choices")
 		} else if decision, err := decodeQuoteDecision(response.Choices[0].Message.Content); err == nil {
+			data, marshalErr := json.Marshal(decision)
+			if marshalErr != nil {
+				return quoteDecision{}, marshalErr
+			}
+			if cacheErr := s.cacheRequestSuccess(key, string(data)); cacheErr != nil {
+				return quoteDecision{}, cacheErr
+			}
 			return decision, nil
 		} else {
 			lastErr = err
@@ -154,6 +171,7 @@ func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, mod
 			}
 		}
 	}
+	_ = s.cacheRequestFailure(key, cacheNow())
 	return quoteDecision{}, lastErr
 }
 
@@ -299,8 +317,9 @@ func truthy(value any) bool {
 func quoteJudgePrompt(spec model.StreamSpec, candidate model.Candidate) string {
 	var builder strings.Builder
 	builder.WriteString("Assess whether this candidate is a good quote of the day.\n")
-	builder.WriteString("Reject obvious filler, nonsense, duplicated boilerplate, or non-quote text. Approve a reasonable quote even if it is brief.\n")
-	builder.WriteString("If you are unsure, approve. Return JSON only.\n\n")
+	builder.WriteString("Approve self-contained statements expressing an idea, observation, argument, or insight, including unusual or literary wording.\n")
+	builder.WriteString("Reject narrative excerpts: scene setting, plot exposition, character description, erotic or sexual passages, dialogue fragments, chapter/book excerpts, and text that needs surrounding context. Also reject filler, nonsense, duplicated boilerplate, and non-quote text.\n")
+	builder.WriteString("A named author does not make story prose a quote. Judge the text itself. If genuinely unsure after these tests, approve. Return JSON only.\n\n")
 	fmt.Fprintf(&builder, "stream: %s\n", spec.ID)
 	fmt.Fprintf(&builder, "title: %s\n", strings.TrimSpace(candidate.Title))
 	fmt.Fprintf(&builder, "body:\n%s\n", strings.TrimSpace(candidate.Body))

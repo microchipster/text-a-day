@@ -45,6 +45,12 @@ func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec,
 }
 
 func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, modelName, prompt string) (string, error) {
+	key := requestCacheKey("word-sentence", apiKey, baseURL, modelName, prompt)
+	if cached, ok, backoff := s.cachedRequest(key, cacheNow()); ok {
+		return cached, nil
+	} else if backoff {
+		return "", errors.New("word sentence request is in failure backoff")
+	}
 	requestBody := openRouterChatCompletionRequest{
 		Model:       modelName,
 		Temperature: 0.6,
@@ -57,12 +63,21 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 	}
 	var response openRouterChatCompletionResponse
 	if err := s.openRouterChatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
+		_ = s.cacheRequestFailure(key, cacheNow())
 		return "", err
 	}
 	if len(response.Choices) == 0 {
 		return "", errors.New("openrouter response did not include choices")
 	}
-	return decodeWordSentence(response.Choices[0].Message.Content)
+	sentence, err := decodeWordSentence(response.Choices[0].Message.Content)
+	if err != nil {
+		_ = s.cacheRequestFailure(key, cacheNow())
+		return "", err
+	}
+	if err := s.cacheRequestSuccess(key, sentence); err != nil {
+		return "", err
+	}
+	return sentence, nil
 }
 
 func decodeWordSentence(raw string) (string, error) {
@@ -167,9 +182,9 @@ func formatWordBody(candidate model.Candidate) string {
 		sections = append(sections, wordSection("Translations", translations))
 	}
 	if len(sections) == 0 {
-		return strings.TrimSpace(candidate.Body)
+		return fmt.Sprintf("**🔤 %s**\n\n%s", strings.TrimSpace(candidate.Title), strings.TrimSpace(candidate.Body))
 	}
-	return strings.Join(sections, "\n\n")
+	return fmt.Sprintf("**🔤 %s**\n\n%s", strings.TrimSpace(candidate.Title), strings.Join(sections, "\n\n"))
 }
 
 func wordSection(label, value string) string {

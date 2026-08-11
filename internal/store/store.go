@@ -14,12 +14,19 @@ import (
 )
 
 type State struct {
-	Rooms      map[string]model.RoomState   `json:"rooms"`
-	DMRooms    map[string]model.DMRoomState `json:"dm_rooms"`
-	Streams    map[string]model.StreamState `json:"streams"`
-	Specs      map[string]model.StreamSpec  `json:"specs"`
-	Selections []model.SelectionRecord      `json:"selections"`
-	Feedback   []model.FeedbackRecord       `json:"feedback"`
+	Rooms        map[string]model.RoomState   `json:"rooms"`
+	DMRooms      map[string]model.DMRoomState `json:"dm_rooms"`
+	Streams      map[string]model.StreamState `json:"streams"`
+	Specs        map[string]model.StreamSpec  `json:"specs"`
+	Selections   []model.SelectionRecord      `json:"selections"`
+	Feedback     []model.FeedbackRecord       `json:"feedback"`
+	RequestCache map[string]RequestCacheEntry `json:"request_cache"`
+}
+
+type RequestCacheEntry struct {
+	Value    string    `json:"value,omitempty"`
+	RetryAt  time.Time `json:"retry_at,omitempty"`
+	Failures int       `json:"failures,omitempty"`
 }
 
 type Store struct {
@@ -38,10 +45,11 @@ func Open(path string) (*Store, error) {
 
 func emptyState() State {
 	return State{
-		Rooms:   map[string]model.RoomState{},
-		DMRooms: map[string]model.DMRoomState{},
-		Streams: map[string]model.StreamState{},
-		Specs:   map[string]model.StreamSpec{},
+		Rooms:        map[string]model.RoomState{},
+		DMRooms:      map[string]model.DMRoomState{},
+		Streams:      map[string]model.StreamState{},
+		Specs:        map[string]model.StreamSpec{},
+		RequestCache: map[string]RequestCacheEntry{},
 	}
 }
 
@@ -80,7 +88,49 @@ func (s *Store) load() error {
 	if s.state.Feedback == nil {
 		s.state.Feedback = []model.FeedbackRecord{}
 	}
+	if s.state.RequestCache == nil {
+		s.state.RequestCache = map[string]RequestCacheEntry{}
+	}
 	return nil
+}
+
+func (s *Store) CachedRequest(key string, now time.Time) (string, bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.state.RequestCache[key]
+	if !ok {
+		return "", false, false
+	}
+	if entry.Value != "" {
+		return entry.Value, true, false
+	}
+	return "", false, !entry.RetryAt.IsZero() && now.Before(entry.RetryAt)
+}
+
+func (s *Store) CacheRequestSuccess(key, value string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.RequestCache[key] = RequestCacheEntry{Value: value}
+	return s.persist()
+}
+
+func (s *Store) CacheRequestFailure(key string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.state.RequestCache[key]
+	entry.Failures++
+	delay := time.Minute * time.Duration(1<<min(entry.Failures, 5))
+	entry.RetryAt = now.Add(delay)
+	entry.Value = ""
+	s.state.RequestCache[key] = entry
+	return s.persist()
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func (s *Store) SetDMRoom(room model.DMRoomState) error {

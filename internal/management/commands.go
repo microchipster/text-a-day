@@ -13,6 +13,8 @@ import (
 type ControlPlane interface {
 	Status() model.Status
 	RunStream(ctx context.Context, streamID string, now time.Time) (string, error)
+	RepeatStream(ctx context.Context, streamID string, now time.Time) (string, error)
+	NextStream(ctx context.Context, streamID string, now time.Time) (string, error)
 	RecentSelections(streamID string, limit int) []model.SelectionRecord
 	RecentFeedback(streamID string, limit int) []model.FeedbackRecord
 	Streams() []model.StreamSpec
@@ -59,6 +61,16 @@ func (h *Handler) Handle(ctx context.Context, input string, now time.Time) (stri
 			return "usage: again <stream-id>", nil
 		}
 		return h.cp.RunStream(ctx, fields[1], now)
+	case "repeat":
+		if len(fields) < 2 {
+			return "usage: repeat <stream-id>", nil
+		}
+		return h.cp.RepeatStream(ctx, fields[1], now)
+	case "next":
+		if len(fields) < 2 {
+			return "usage: next <stream-id>", nil
+		}
+		return h.cp.NextStream(ctx, fields[1], now)
 	case "schedule":
 		return h.schedule(ctx, fields[1:], now)
 	case "history":
@@ -128,7 +140,9 @@ func (h *Handler) help() string {
 		"status - show bot status",
 		"streams - list stream ids",
 		"run <stream-id> - run a single stream immediately",
-		"again <stream-id> - request another sampled item for a stream",
+		"repeat <stream-id> - repost exact latest item",
+		"next <stream-id> - advance to another item",
+		"again <stream-id> - legacy alias for run",
 		"schedule <stream-id> <HH:MM> [timezone] - update a stream schedule",
 		"history <stream-id> [limit] - show recent selections",
 		"feedback <stream-id> <item-id> <score> <note...> - record feedback",

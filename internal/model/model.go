@@ -145,6 +145,7 @@ type SelectionRecord struct {
 	ContentFingerprint string            `json:"content_fingerprint,omitempty"`
 	Title              string            `json:"title"`
 	Body               string            `json:"body,omitempty"`
+	Messages           []string          `json:"messages,omitempty"`
 	Status             string            `json:"status"`
 	Reason             string            `json:"reason"`
 	SelectedAt         time.Time         `json:"selected_at"`

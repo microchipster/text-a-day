@@ -40,6 +40,15 @@ func New(seed int64) *Engine {
 }
 
 func (e *Engine) Pick(now time.Time, streamID, roomID string, candidates []model.Candidate, history History, freshFirst bool, repeatDelay time.Duration) (model.Candidate, Decision, error) {
+	return e.pick(now, streamID, roomID, candidates, history, freshFirst, repeatDelay, "")
+}
+
+// PickNext selects a different item for an explicit manual advance.
+func (e *Engine) PickNext(now time.Time, streamID, roomID string, candidates []model.Candidate, history History, excludedItemID, excludedFingerprint string) (model.Candidate, Decision, error) {
+	return e.pick(now, streamID, roomID, candidates, history, true, 0, excludedItemID+"\x00"+excludedFingerprint)
+}
+
+func (e *Engine) pick(now time.Time, streamID, roomID string, candidates []model.Candidate, history History, freshFirst bool, repeatDelay time.Duration, exclusion string) (model.Candidate, Decision, error) {
 	if len(candidates) == 0 {
 		return model.Candidate{}, Decision{}, errors.New("no candidates available")
 	}
@@ -52,6 +61,10 @@ func (e *Engine) Pick(now time.Time, streamID, roomID string, candidates []model
 			continue
 		}
 		fingerprint := candidate.Fingerprint()
+		if exclusion != "" && candidate.ItemID+"\x00"+fingerprint == exclusion {
+			skipped++
+			continue
+		}
 		if history != nil && (history.NeverShow(candidate.ItemID) || (fingerprint != "" && history.NeverShowFingerprint(streamID, roomID, fingerprint))) {
 			skipped++
 			continue

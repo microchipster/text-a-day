@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -313,6 +314,102 @@ func (s *Service) RunStream(ctx context.Context, streamID string, now time.Time)
 	return s.runStream(ctx, spec, now)
 }
 
+func (s *Service) RepeatStream(ctx context.Context, streamID string, now time.Time) (string, error) {
+	spec, ok := s.streamSpec(streamID)
+	if !ok {
+		return "", fmt.Errorf("unknown stream %q", streamID)
+	}
+	rec, ok := s.store.LastShown(streamID)
+	if !ok {
+		return "", fmt.Errorf("stream %q has no item to repeat", streamID)
+	}
+	roomID, err := s.ensureRoom(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	messages := append([]string(nil), rec.Messages...)
+	if len(messages) == 0 {
+		messages = []string{rec.Title, rec.Body}
+	}
+	if err := s.poster.Post(ctx, model.Post{StreamID: streamID, RoomID: roomID, ItemID: rec.ItemID, Title: rec.Title, Body: rec.Body, Messages: messages, Metadata: cloneMetadata(rec.Metadata)}); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("repeated %s to %s (%s)", streamID, roomID, rec.ItemID), nil
+}
+
+func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time) (string, error) {
+	spec, ok := s.streamSpec(streamID)
+	if !ok {
+		return "", fmt.Errorf("unknown stream %q", streamID)
+	}
+	if s.isTextADay(spec) {
+		state := s.store.StreamState(streamID)
+		if day := state.Progress["day_key"]; day != "" {
+			if parsed, err := time.Parse("2006-01-02", day); err == nil {
+				now = parsed.AddDate(0, 0, 1)
+			}
+		}
+	}
+	last, hasLast := s.store.LastShown(streamID)
+	if s.isTextADay(spec) {
+		return s.runTextADay(ctx, spec, now)
+	}
+	src, err := s.sourceFor(spec)
+	if err != nil {
+		return "", err
+	}
+	state := s.store.StreamState(streamID)
+	state.StreamID = streamID
+	if state.Progress == nil {
+		state.Progress = map[string]string{}
+	}
+	if cursor := last.Metadata["cursor"]; hasLast && cursor != "" {
+		if value, parseErr := strconv.Atoi(cursor); parseErr == nil {
+			state.Progress["cursor"] = strconv.Itoa(value + 1)
+		}
+	}
+	candidates, nextState, err := src.Candidates(ctx, state)
+	if err != nil {
+		return "", err
+	}
+	if s.isQuoteSource(spec) {
+		candidates = attributableQuotes(candidates)
+	}
+	if len(candidates) == 0 {
+		return "", fmt.Errorf("stream %q has no candidates", streamID)
+	}
+	excludedID, excludedFingerprint := "", ""
+	if hasLast {
+		excludedID, excludedFingerprint = last.ItemID, last.ContentFingerprint
+	}
+	choice, decision, err := s.selector.PickNext(now, streamID, s.selectionRoomID(spec), candidates, s.store, excludedID, excludedFingerprint)
+	if err != nil {
+		return "", err
+	}
+	if s.isWordSource(spec) {
+		if boosted, changed, boostErr := s.boostWordCandidate(ctx, spec, choice); boostErr == nil && changed {
+			choice = boosted
+		}
+		choice.Body = formatWordBody(choice)
+	}
+	roomID, err := s.ensureRoom(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	choice.Messages = withDailyHeader(now, choice.Messages, choice.Title, choice.Body)
+	if err := s.poster.Post(ctx, choice.AsPost(streamID, roomID)); err != nil {
+		return "", err
+	}
+	if err := s.store.RecordSelection(model.SelectionRecord{StreamID: streamID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Body: choice.Body, Messages: append([]string(nil), choice.Messages...), Status: "shown", Reason: "manual next: " + decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}); err != nil {
+		return "", err
+	}
+	state.LastRunAt, state.LastItemID, state.RoomID, state.SpaceID, state.Progress = now.UTC(), choice.ItemID, roomID, spec.Room.SpaceID, nextState.Progress
+	if err := s.store.UpdateStreamState(state); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("posted %s to %s (%s)", streamID, roomID, choice.ItemID), nil
+}
+
 func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.Time) (PreviewResult, error) {
 	spec, ok := s.streamSpec(streamID)
 	if !ok {
@@ -380,6 +477,10 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	decision := selection.Decision{}
 	selected := false
 	if s.isQuoteSource(spec) {
+		candidates = attributableQuotes(candidates)
+		if len(candidates) == 0 {
+			return "", fmt.Errorf("quote stream %q has no attributable quotes", spec.ID)
+		}
 		for attempts := 0; attempts < len(candidates); attempts++ {
 			choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
 			if err != nil {
@@ -433,17 +534,12 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	if err != nil {
 		return "", err
 	}
-	if s.isQuoteSource(spec) {
-		candidates = attributableQuotes(candidates)
-		if len(candidates) == 0 {
-			return "", fmt.Errorf("quote stream %q has no attributable quotes", spec.ID)
-		}
-	}
+	choice.Messages = withDailyHeader(now, choice.Messages, choice.Title, choice.Body)
 	post := choice.AsPost(spec.ID, roomID)
 	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
 	}
-	rec := model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Body: choice.Body, Status: "shown", Reason: decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}
+	rec := model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Body: choice.Body, Messages: append([]string(nil), choice.Messages...), Status: "shown", Reason: decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}
 	if err := s.store.RecordSelection(rec); err != nil {
 		return "", err
 	}
@@ -471,7 +567,7 @@ func (s *Service) fallbackCandidate(streamID string, cause error) (model.Candida
 	if !ok || rec.ItemID == "" {
 		return model.Candidate{}, "", false
 	}
-	return model.Candidate{StreamID: streamID, SourceID: rec.SourceID, ItemID: rec.ItemID, Title: rec.Title, Body: rec.Body, Metadata: rec.Metadata, Weight: rec.Weight}, fmt.Sprintf("The source could not be refreshed: %v. Reusing the most recent item.", cause), true
+	return model.Candidate{StreamID: streamID, SourceID: rec.SourceID, ItemID: rec.ItemID, Title: rec.Title, Body: rec.Body, Messages: append([]string(nil), rec.Messages...), Metadata: rec.Metadata, Weight: rec.Weight}, fmt.Sprintf("The source could not be refreshed: %v. Reusing the most recent item.", cause), true
 }
 
 func (s *Service) postFallback(ctx context.Context, spec model.StreamSpec, choice model.Candidate, warning string, now time.Time) (string, error) {
@@ -484,14 +580,14 @@ func (s *Service) postFallback(ctx context.Context, spec model.StreamSpec, choic
 	}
 	choice.Metadata = cloneMetadata(choice.Metadata)
 	choice.Metadata["fallback_warning"] = warning
-	choice.Messages = append([]string{warning}, choice.Messages...)
+	choice.Messages = append([]string{warning}, withDailyHeader(now, choice.Messages, choice.Title, choice.Body)...)
 	if s.isWordSource(spec) {
 		choice.Body = formatWordBody(choice)
 	}
 	if err := s.poster.Post(ctx, choice.AsPost(spec.ID, roomID)); err != nil {
 		return "", err
 	}
-	if err := s.store.RecordSelection(model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Body: choice.Body, Status: "shown", Reason: "fallback: " + warning, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}); err != nil {
+	if err := s.store.RecordSelection(model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Body: choice.Body, Messages: append([]string(nil), choice.Messages...), Status: "shown", Reason: "fallback: " + warning, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("posted %s to %s (%s) with fallback warning", spec.ID, roomID, choice.ItemID), nil
@@ -503,6 +599,17 @@ func cloneMetadata(in map[string]string) map[string]string {
 		out[key] = value
 	}
 	return out
+}
+
+func withDailyHeader(now time.Time, messages []string, title, body string) []string {
+	header := fmt.Sprintf("📅 %s", now.Format("Monday, January 2, 2006"))
+	if len(messages) == 0 {
+		messages = []string{title, body}
+	}
+	if strings.HasPrefix(messages[0], "📅 ") {
+		return append([]string(nil), messages...)
+	}
+	return append([]string{header}, messages...)
 }
 
 func attributableQuotes(candidates []model.Candidate) []model.Candidate {
@@ -1055,7 +1162,7 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 		if roomErr != nil {
 			return "", roomErr
 		}
-		messages := []string{warning, choice.Title, choice.Body}
+		messages := append([]string{warning}, withDailyHeader(now, []string{choice.Title, choice.Body}, choice.Title, choice.Body)...)
 		if err := s.poster.PostMessages(ctx, roomID, messages); err != nil {
 			return "", err
 		}
@@ -1065,7 +1172,8 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 	if err != nil {
 		return "", err
 	}
-	if err := s.poster.PostMessages(ctx, roomID, result.Messages); err != nil {
+	messages := withDailyHeader(now, result.Messages, result.Candidate.Title, result.Candidate.Body)
+	if err := s.poster.PostMessages(ctx, roomID, messages); err != nil {
 		return "", err
 	}
 	state := s.store.StreamState(spec.ID)
@@ -1086,6 +1194,7 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 		ContentFingerprint: result.Candidate.Fingerprint(),
 		Title:              result.Candidate.Title,
 		Body:               result.Candidate.Body,
+		Messages:           append([]string(nil), messages...),
 		Status:             "shown",
 		Reason:             "text-a-day",
 		SelectedAt:         now.UTC(),

@@ -21,6 +21,18 @@ func (f fakeControlPlane) RunStream(_ context.Context, streamID string, _ time.T
 	}
 	return "ran", nil
 }
+func (f fakeControlPlane) RepeatStream(_ context.Context, streamID string, _ time.Time) (string, error) {
+	if f.runIDs != nil {
+		*f.runIDs = append(*f.runIDs, "repeat:"+streamID)
+	}
+	return "repeated", nil
+}
+func (f fakeControlPlane) NextStream(_ context.Context, streamID string, _ time.Time) (string, error) {
+	if f.runIDs != nil {
+		*f.runIDs = append(*f.runIDs, "next:"+streamID)
+	}
+	return "next", nil
+}
 func (f fakeControlPlane) RecentSelections(string, int) []model.SelectionRecord { return nil }
 func (f fakeControlPlane) RecentFeedback(string, int) []model.FeedbackRecord    { return nil }
 func (f fakeControlPlane) Streams() []model.StreamSpec                          { return f.streams }
