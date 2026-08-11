@@ -84,6 +84,12 @@ func TestEngineSummarizesViaOpenRouter(t *testing.T) {
 			if req["model"] != "test-model" {
 				t.Fatalf("unexpected model: %#v", req["model"])
 			}
+			if _, ok := req["temperature"]; ok {
+				t.Fatalf("unexpected temperature parameter: %#v", req["temperature"])
+			}
+			if _, ok := req["top_p"]; ok {
+				t.Fatalf("unexpected top_p parameter: %#v", req["top_p"])
+			}
 			messages, ok := req["messages"].([]any)
 			if !ok || len(messages) != 2 {
 				t.Fatalf("unexpected chat messages: %#v", req["messages"])
@@ -180,7 +186,7 @@ func TestEngineUsesUnavailableSummaryWhenOpenRouterFails(t *testing.T) {
 	if _, err := engine.Inspect(context.Background(), day); err != nil {
 		t.Fatalf("second inspect: %v", err)
 	}
-	if completionCalls != 2 {
+	if completionCalls != openRouterMaxAttempts*2 {
 		t.Fatalf("expected retry after unavailable summary, got %d completion calls", completionCalls)
 	}
 }

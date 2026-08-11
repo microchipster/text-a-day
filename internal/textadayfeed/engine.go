@@ -29,6 +29,8 @@ const DefaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
 const summaryPromptVersion = 2
 const textADayHeaderWidth = 42
 const unavailableSummary = "AI summary unavailable."
+const openRouterMaxAttempts = 3
+const openRouterRetryDelay = 250 * time.Millisecond
 
 var errOpenRouterAPIKeyRequired = errors.New("text-a-day OpenRouter API key is required")
 
@@ -455,10 +457,8 @@ type openRouterChatCompletionResponse struct {
 
 func (e *Engine) summarizeViaOpenRouter(ctx context.Context, doc Document) (string, error) {
 	requestBody := openRouterChatCompletionRequest{
-		Model:       e.openRouterModel,
-		Temperature: 0.2,
-		TopP:        1,
-		MaxTokens:   180,
+		Model:     e.openRouterModel,
+		MaxTokens: 512,
 		Messages: []openRouterChatMessage{
 			{Role: "system", Content: "You are a graduate-level English professor writing a short companion note for a daily text. Analyze only the source entry supplied by the user. Never invent or import text, names, scenes, facts, or context from another work. Return one short paragraph of plain text. Explain literary meaning and old-fashioned or poetic language for an educated non-specialist. Preserve intelligence and educational value; clarify and contextualize rather than repeat the source. Include an obvious useful lesson or fact only when directly relevant. Do not use quotation marks, headings, bullets, metadata, or a preamble. Keep it short, lively, and suitable for a large chat room."},
 			{Role: "user", Content: openRouterPrompt(doc)},
@@ -497,27 +497,63 @@ func (e *Engine) openRouterRequest(ctx context.Context, payload any, out any) (*
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.openRouterBaseURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
+	var lastErr error
+	for attempt := 1; attempt <= openRouterMaxAttempts; attempt++ {
+		if attempt > 1 {
+			if err := waitForOpenRouterRetry(ctx, attempt); err != nil {
+				return nil, err
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.openRouterBaseURL+"/chat/completions", bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+e.openRouterAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("HTTP-Referer", "https://github.com/textaday/textaday")
+		req.Header.Set("X-Title", "textaday")
+		resp, err := e.client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			status := resp.StatusCode
+			message, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			lastErr = fmt.Errorf("openrouter chat completion: %s: %s", resp.Status, strings.TrimSpace(string(message)))
+			if readErr != nil {
+				lastErr = fmt.Errorf("%w (reading error body: %v)", lastErr, readErr)
+			}
+			if !retryableOpenRouterStatus(status) {
+				return nil, lastErr
+			}
+			continue
+		}
+		decodeErr := json.NewDecoder(resp.Body).Decode(out)
+		resp.Body.Close()
+		if decodeErr == nil {
+			return resp, nil
+		}
+		lastErr = fmt.Errorf("decode openrouter response: %w", decodeErr)
 	}
-	req.Header.Set("Authorization", "Bearer "+e.openRouterAPIKey)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("HTTP-Referer", "https://github.com/textaday/textaday")
-	req.Header.Set("X-Title", "textaday")
-	resp, err := e.client.Do(req)
-	if err != nil {
-		return nil, err
+	return nil, lastErr
+}
+
+func retryableOpenRouterStatus(status int) bool {
+	return status == http.StatusRequestTimeout || status == http.StatusTooEarly || status == http.StatusTooManyRequests || status >= 500
+}
+
+func waitForOpenRouterRetry(ctx context.Context, attempt int) error {
+	delay := openRouterRetryDelay * time.Duration(1<<(attempt-2))
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		defer resp.Body.Close()
-		return nil, fmt.Errorf("openrouter chat completion: %s", resp.Status)
-	}
-	defer resp.Body.Close()
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return nil, err
-	}
-	return resp, nil
 }
 
 func buildDetails(fields map[string]string) string {

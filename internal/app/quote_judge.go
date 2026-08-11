@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +18,8 @@ import (
 const (
 	defaultQuoteJudgeModel         = "openai/gpt-5-nano"
 	defaultQuoteJudgeFallbackModel = "openrouter/free"
+	quoteJudgeMaxAttempts          = 3
+	quoteJudgeRetryDelay           = 250 * time.Millisecond
 )
 
 type openRouterChatCompletionRequest struct {
@@ -119,27 +122,67 @@ func (s *Service) openRouterChatCompletion(ctx context.Context, apiKey, baseURL 
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Authorization", "Bearer "+apiKey)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("HTTP-Referer", "https://github.com/textaday/textaday")
-	request.Header.Set("X-Title", "textaday")
 	client := s.quoteJudgeClient
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second}
 	}
-	response, err := client.Do(request)
-	if err != nil {
-		return err
+	var lastErr error
+	for attempt := 1; attempt <= quoteJudgeMaxAttempts; attempt++ {
+		if attempt > 1 {
+			if err := waitForQuoteJudgeRetry(ctx, attempt); err != nil {
+				return err
+			}
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/chat/completions", bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		request.Header.Set("Authorization", "Bearer "+apiKey)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("HTTP-Referer", "https://github.com/textaday/textaday")
+		request.Header.Set("X-Title", "textaday")
+		response, err := client.Do(request)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			status := response.StatusCode
+			message, readErr := io.ReadAll(io.LimitReader(response.Body, 4096))
+			response.Body.Close()
+			lastErr = fmt.Errorf("openrouter chat completion: %s: %s", response.Status, strings.TrimSpace(string(message)))
+			if readErr != nil {
+				lastErr = fmt.Errorf("%w (reading error body: %v)", lastErr, readErr)
+			}
+			if !retryableQuoteJudgeStatus(status) {
+				return lastErr
+			}
+			continue
+		}
+		decodeErr := json.NewDecoder(response.Body).Decode(out)
+		response.Body.Close()
+		if decodeErr == nil {
+			return nil
+		}
+		lastErr = fmt.Errorf("decode openrouter response: %w", decodeErr)
 	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("openrouter chat completion: %s", response.Status)
+	return lastErr
+}
+
+func retryableQuoteJudgeStatus(status int) bool {
+	return status == http.StatusRequestTimeout || status == http.StatusTooEarly || status == http.StatusTooManyRequests || status >= 500
+}
+
+func waitForQuoteJudgeRetry(ctx context.Context, attempt int) error {
+	delay := quoteJudgeRetryDelay * time.Duration(1<<(attempt-2))
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
-	return json.NewDecoder(response.Body).Decode(out)
 }
 
 type quoteDecision struct {
@@ -163,12 +206,19 @@ func decodeQuoteDecision(raw string) (quoteDecision, error) {
 		return quoteDecision{}, err
 	}
 	decision := quoteDecision{}
+	decisionFound := false
 	if value, ok := payload["approve"]; ok {
+		decisionFound = true
 		decision.Approve = truthy(value)
 	} else if value, ok := payload["approved"]; ok {
+		decisionFound = true
 		decision.Approve = truthy(value)
 	} else if value, ok := payload["reject"]; ok {
+		decisionFound = true
 		decision.Approve = !truthy(value)
+	}
+	if !decisionFound {
+		return quoteDecision{}, errors.New("openrouter response did not include an approval decision")
 	}
 	if value, ok := payload["reason"]; ok {
 		decision.Reason = strings.TrimSpace(fmt.Sprint(value))
