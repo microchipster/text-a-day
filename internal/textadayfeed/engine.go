@@ -31,6 +31,7 @@ const textADayHeaderWidth = 42
 const unavailableSummary = "AI summary unavailable."
 const openRouterMaxAttempts = 3
 const openRouterRetryDelay = 250 * time.Millisecond
+const summaryFallbackModel = "openai/gpt-5-mini"
 
 var errOpenRouterAPIKeyRequired = errors.New("text-a-day OpenRouter API key is required")
 
@@ -456,27 +457,37 @@ type openRouterChatCompletionResponse struct {
 }
 
 func (e *Engine) summarizeViaOpenRouter(ctx context.Context, doc Document) (string, error) {
-	requestBody := openRouterChatCompletionRequest{
-		Model:     e.openRouterModel,
-		MaxTokens: 512,
-		Messages: []openRouterChatMessage{
-			{Role: "system", Content: "You are a graduate-level English professor writing a short companion note for a daily text. Analyze only the source entry supplied by the user. Never invent or import text, names, scenes, facts, or context from another work. Return one short paragraph of plain text. Explain literary meaning and old-fashioned or poetic language for an educated non-specialist. Preserve intelligence and educational value; clarify and contextualize rather than repeat the source. Include an obvious useful lesson or fact only when directly relevant. Do not use quotation marks, headings, bullets, metadata, or a preamble. Keep it short, lively, and suitable for a large chat room."},
-			{Role: "user", Content: openRouterPrompt(doc)},
-		},
+	models := []string{e.openRouterModel}
+	if summaryFallbackModel != e.openRouterModel {
+		models = append(models, summaryFallbackModel)
 	}
-	var response openRouterChatCompletionResponse
-	if _, err := e.openRouterRequest(ctx, requestBody, &response); err != nil {
-		return "", err
+	var lastErr error
+	for _, modelName := range models {
+		requestBody := openRouterChatCompletionRequest{
+			Model:     modelName,
+			MaxTokens: 512,
+			Messages: []openRouterChatMessage{
+				{Role: "system", Content: "You are a graduate-level English professor writing a short companion note for a daily text. Analyze only the source entry supplied by the user. Never invent or import text, names, scenes, facts, or context from another work. Return one short paragraph of plain text. Explain literary meaning and old-fashioned or poetic language for an educated non-specialist. Preserve intelligence and educational value; clarify and contextualize rather than repeat the source. Include an obvious useful lesson or fact only when directly relevant. Do not use quotation marks, headings, bullets, metadata, or a preamble. Keep it short, lively, and suitable for a large chat room."},
+				{Role: "user", Content: openRouterPrompt(doc)},
+			},
+		}
+		var response openRouterChatCompletionResponse
+		if _, err := e.openRouterRequest(ctx, requestBody, &response); err != nil {
+			lastErr = fmt.Errorf("model %s: %w", modelName, err)
+			continue
+		}
+		if len(response.Choices) == 0 {
+			lastErr = fmt.Errorf("model %s: openrouter response did not include choices", modelName)
+			continue
+		}
+		summary := strings.TrimSpace(response.Choices[0].Message.Content)
+		summary = strings.Trim(summary, "\"`")
+		if summary != "" {
+			return summary, nil
+		}
+		lastErr = fmt.Errorf("model %s: openrouter response was empty", modelName)
 	}
-	if len(response.Choices) == 0 {
-		return "", errors.New("openrouter response did not include choices")
-	}
-	summary := strings.TrimSpace(response.Choices[0].Message.Content)
-	summary = strings.Trim(summary, "\"`")
-	if summary == "" {
-		return "", errors.New("openrouter response was empty")
-	}
-	return summary, nil
+	return "", lastErr
 }
 
 func openRouterPrompt(doc Document) string {

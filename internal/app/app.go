@@ -258,6 +258,13 @@ func (s *Service) RunDue(ctx context.Context, now time.Time) ([]string, error) {
 			_ = planned
 			continue
 		}
+		claimed, err := s.store.ClaimScheduledRun(spec.ID, scheduler.ScheduleDay(spec, now, s.location))
+		if err != nil {
+			return outputs, err
+		}
+		if !claimed {
+			continue
+		}
 		output, err := s.runStream(ctx, spec, now)
 		if err != nil {
 			return outputs, err

@@ -213,6 +213,26 @@ func (s *Store) UpdateStreamState(state model.StreamState) error {
 	return s.persist()
 }
 
+// ClaimScheduledRun reserves one scheduled send for stream and local calendar day.
+func (s *Store) ClaimScheduledRun(streamID, day string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.state.Streams[streamID]
+	if state.StreamID == "" {
+		state.StreamID = streamID
+	}
+	if state.ScheduledDay == day {
+		return false, nil
+	}
+	state.ScheduledDay = day
+	state.UpdatedAt = time.Now().UTC()
+	if state.Progress == nil {
+		state.Progress = map[string]string{}
+	}
+	s.state.Streams[streamID] = state
+	return true, s.persist()
+}
+
 func (s *Store) RecordSelection(rec model.SelectionRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

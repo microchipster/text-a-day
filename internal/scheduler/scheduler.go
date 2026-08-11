@@ -10,14 +10,7 @@ import (
 )
 
 func Due(spec model.StreamSpec, state model.StreamState, now time.Time, loc *time.Location) (bool, time.Time, error) {
-	if loc == nil {
-		loc = time.UTC
-	}
-	if spec.Schedule.Timezone != "" {
-		if configured, err := time.LoadLocation(spec.Schedule.Timezone); err == nil {
-			loc = configured
-		}
-	}
+	loc = scheduleLocation(spec, loc)
 	hour, minute, err := parseClock(spec.Schedule.DailyAt)
 	if err != nil {
 		return false, time.Time{}, err
@@ -31,6 +24,22 @@ func Due(spec model.StreamSpec, state model.StreamState, now time.Time, loc *tim
 		}
 	}
 	return !local.Before(planned), planned, nil
+}
+
+func ScheduleDay(spec model.StreamSpec, now time.Time, loc *time.Location) string {
+	return now.In(scheduleLocation(spec, loc)).Format("2006-01-02")
+}
+
+func scheduleLocation(spec model.StreamSpec, loc *time.Location) *time.Location {
+	if loc == nil {
+		loc = time.UTC
+	}
+	if spec.Schedule.Timezone != "" {
+		if configured, err := time.LoadLocation(spec.Schedule.Timezone); err == nil {
+			return configured
+		}
+	}
+	return loc
 }
 
 func parseClock(value string) (int, int, error) {

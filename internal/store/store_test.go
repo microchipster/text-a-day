@@ -96,3 +96,22 @@ func TestStoreReturnsLastShownItemForFallback(t *testing.T) {
 		t.Fatalf("unexpected fallback record: %+v, ok=%v", record, ok)
 	}
 }
+
+func TestStoreClaimsScheduledRunOncePerDay(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	claimed, err := st.ClaimScheduledRun("word-of-the-day", "2026-08-11")
+	if err != nil || !claimed {
+		t.Fatalf("first claim = %v, %v", claimed, err)
+	}
+	claimed, err = st.ClaimScheduledRun("word-of-the-day", "2026-08-11")
+	if err != nil || claimed {
+		t.Fatalf("duplicate claim = %v, %v", claimed, err)
+	}
+	claimed, err = st.ClaimScheduledRun("word-of-the-day", "2026-08-12")
+	if err != nil || !claimed {
+		t.Fatalf("next-day claim = %v, %v", claimed, err)
+	}
+}

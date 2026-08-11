@@ -107,14 +107,26 @@ func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, mod
 			{Role: "user", Content: prompt},
 		},
 	}
-	var response openRouterChatCompletionResponse
-	if err := s.openRouterChatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
-		return quoteDecision{}, err
+	var lastErr error
+	for attempt := 1; attempt <= quoteJudgeMaxAttempts; attempt++ {
+		var response openRouterChatCompletionResponse
+		if err := s.openRouterChatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
+			return quoteDecision{}, err
+		}
+		if len(response.Choices) == 0 {
+			lastErr = errors.New("openrouter response did not include choices")
+		} else if decision, err := decodeQuoteDecision(response.Choices[0].Message.Content); err == nil {
+			return decision, nil
+		} else {
+			lastErr = err
+		}
+		if attempt < quoteJudgeMaxAttempts {
+			if err := waitForQuoteJudgeRetry(ctx, attempt+1); err != nil {
+				return quoteDecision{}, err
+			}
+		}
 	}
-	if len(response.Choices) == 0 {
-		return quoteDecision{}, errors.New("openrouter response did not include choices")
-	}
-	return decodeQuoteDecision(response.Choices[0].Message.Content)
+	return quoteDecision{}, lastErr
 }
 
 func (s *Service) openRouterChatCompletion(ctx context.Context, apiKey, baseURL string, payload any, out any) error {

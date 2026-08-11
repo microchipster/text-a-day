@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"textaday/internal/model"
 )
 
 func TestOpenRouterChatCompletionRetriesEmptyResponse(t *testing.T) {
@@ -29,6 +31,30 @@ func TestOpenRouterChatCompletionRetriesEmptyResponse(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("expected one retry, got %d calls", calls)
+	}
+}
+
+func TestRequestQuoteDecisionRetriesEmptyContent(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		content := ""
+		if calls > 1 {
+			content = `{"approve":true,"reason":"clear attribution"}`
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": content}}},
+		})
+	}))
+	defer server.Close()
+
+	service := &Service{quoteJudgeClient: server.Client()}
+	decision, err := service.requestQuoteDecision(context.Background(), "test-key", server.URL, "test-model", quoteJudgePrompt(model.StreamSpec{ID: "quotes"}, model.Candidate{Title: "Ada Lovelace", Body: "A quote."}))
+	if err != nil {
+		t.Fatalf("decision: %v", err)
+	}
+	if !decision.Approve || calls != 2 {
+		t.Fatalf("unexpected decision/calls: %+v/%d", decision, calls)
 	}
 }
 

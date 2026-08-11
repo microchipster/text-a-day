@@ -62,6 +62,49 @@ func TestPreviewStream(t *testing.T) {
 	}
 }
 
+func TestRunOncePostsWordOnlyOncePerDay(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "textaday.json")
+	wordPath := filepath.Join(t.TempDir(), "words.csv")
+	if err := os.WriteFile(wordPath, []byte("w1,sonder,awareness of other minds,The station carried a hush of strangers.\n"), 0o644); err != nil {
+		t.Fatalf("write words: %v", err)
+	}
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Streams = []model.StreamSpec{{
+		ID:       "word-of-the-day",
+		Name:     "Word of the Day",
+		Kind:     model.StreamKindPublic,
+		Room:     model.RoomSpec{Name: "Word of the Day"},
+		Schedule: model.ScheduleSpec{DailyAt: "09:00", Timezone: "UTC"},
+		Source:   model.SourceSpec{Kind: "vocab_csv", Path: wordPath},
+		Selection: model.SelectionSpec{
+			FreshFirst:    true,
+			MaxCandidates: 128,
+		},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	now := time.Date(2026, 8, 11, 9, 0, 0, 0, time.UTC)
+	if err := service.RunOnce(context.Background(), now); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	if err := service.RunOnce(context.Background(), now.Add(time.Minute)); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	memory, ok := service.poster.(*poster.MemoryPoster)
+	if !ok {
+		t.Fatalf("expected memory poster, got %T", service.poster)
+	}
+	if len(memory.Posts) != 1 {
+		t.Fatalf("expected one daily post, got %d", len(memory.Posts))
+	}
+}
+
 func TestPinnedRoomIDIsPersistedAndUsed(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	cfg := config.Default()
