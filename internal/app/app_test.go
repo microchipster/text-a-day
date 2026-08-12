@@ -61,6 +61,17 @@ func TestPreviewStream(t *testing.T) {
 	if result.Candidate.ItemID == "" || result.Candidate.Body == "" || len(result.Candidate.Messages) < 2 {
 		t.Fatalf("unexpected preview result: %+v", result)
 	}
+	now := time.Date(2026, 8, 12, 9, 0, 0, 0, time.UTC)
+	if _, err := service.RunStream(context.Background(), "text-a-day", now); err != nil {
+		t.Fatalf("run text-a-day: %v", err)
+	}
+	record, ok := service.store.LastShown("text-a-day")
+	if !ok {
+		t.Fatal("expected text-a-day selection record")
+	}
+	if stored := strings.Join(record.Messages, "\n"); strings.Contains(stored, "📅 ") || strings.Contains(stored, "Text of the day:") {
+		t.Fatalf("text-a-day record stored rendered or legacy content: %+v", record)
+	}
 }
 
 func TestRunOncePostsWordOnlyOncePerDay(t *testing.T) {
@@ -197,7 +208,8 @@ func TestRunStreamSkipsRejectedQuoteAndFallsBack(t *testing.T) {
 	if err := service.store.RecordSelection(model.SelectionRecord{StreamID: "quote-of-the-day", ItemID: "old-1", SourceID: "legacy", Title: "Old Author", Body: "An older quote.", Status: "shown", Reason: "seed", SelectedAt: time.Now().Add(-48 * time.Hour), ShownAt: time.Now().Add(-48 * time.Hour)}); err != nil {
 		t.Fatalf("seed fallback selection: %v", err)
 	}
-	result, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], time.Now().UTC())
+	now := time.Date(2026, 8, 12, 9, 15, 0, 0, time.UTC)
+	result, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], now)
 	if err != nil {
 		t.Fatalf("run stream: %v", err)
 	}
@@ -213,8 +225,8 @@ func TestRunStreamSkipsRejectedQuoteAndFallsBack(t *testing.T) {
 	if got := memory.Posts[0].Messages; len(got) == 0 || !strings.Contains(got[0], "rejected by AI") {
 		t.Fatalf("unexpected fallback warning: %#v", got)
 	}
-	if strings.Contains(strings.Join(memory.Posts[0].Messages, "\n\n"), "📅 ") {
-		t.Fatalf("quote fallback unexpectedly had daily header: %#v", memory.Posts[0].Messages)
+	if !strings.Contains(strings.Join(memory.Posts[0].Messages, "\n\n"), "📅 ") {
+		t.Fatalf("quote fallback missing daily header: %#v", memory.Posts[0].Messages)
 	}
 	if !service.store.NeverShow("q1") {
 		t.Fatalf("expected rejected quote to be marked never-show")
@@ -269,7 +281,8 @@ func TestRunStreamContinuesWhenQuoteJudgeIsUnavailable(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected memory poster, got %T", service.poster)
 	}
-	result, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], time.Now().UTC())
+	now := time.Date(2026, 8, 12, 9, 15, 0, 0, time.UTC)
+	result, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], now)
 	if err != nil {
 		t.Fatalf("run stream: %v", err)
 	}
@@ -282,8 +295,31 @@ func TestRunStreamContinuesWhenQuoteJudgeIsUnavailable(t *testing.T) {
 	if service.store.NeverShow("q1") {
 		t.Fatalf("did not expect judge outage to mark quote never-show")
 	}
-	if strings.Contains(strings.Join(append([]string{memory.Posts[0].Title, memory.Posts[0].Body}, memory.Posts[0].Messages...), "\n\n"), "📅 ") {
-		t.Fatalf("quote unexpectedly had daily header: %+v", memory.Posts[0])
+	posted := strings.Join(memory.Posts[0].Messages, "\n\n")
+	if !strings.Contains(posted, "📅 ") {
+		t.Fatalf("quote missing daily header: %+v", memory.Posts[0])
+	}
+	if strings.Contains(strings.SplitN(posted, "\n\n", 2)[1], "Good Author\n\n") {
+		t.Fatalf("quote author appeared at top: %s", posted)
+	}
+	if !strings.Contains(posted, "— Good Author") {
+		t.Fatalf("quote author missing from bottom: %s", posted)
+	}
+	if _, err := service.RepeatStream(context.Background(), "quote-of-the-day", now.AddDate(0, 0, 1)); err != nil {
+		t.Fatalf("repeat quote-of-the-day: %v", err)
+	}
+	if len(memory.Posts) != 2 {
+		t.Fatalf("expected repeated quote post, got %d", len(memory.Posts))
+	}
+	repeated := strings.Join(memory.Posts[1].Messages, "\n\n")
+	if !strings.Contains(repeated, "📅 Thursday · 13 August 2026") {
+		t.Fatalf("repeat quote missing current daily header: %s", repeated)
+	}
+	if strings.HasPrefix(strings.SplitN(repeated, "\n\n", 2)[1], "Good Author") {
+		t.Fatalf("repeat quote author appeared at top: %s", repeated)
+	}
+	if !strings.Contains(repeated, "— Good Author") {
+		t.Fatalf("repeat quote lost bottom attribution: %s", repeated)
 	}
 	if !strings.Contains(result, "posted quote-of-the-day") {
 		t.Fatalf("unexpected result: %q", result)
@@ -482,10 +518,10 @@ func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 	for _, want := range []string{
 		"📅 Tuesday · 11 August 2026",
 		boldWordTitle("sonder"),
-		"📖\nawareness of other minds",
-		"💬\nSonder drifted through the station like a secret constellation.",
-		"🔁\n",
-		"🎵\nponder, wander",
+		"📖 awareness of other minds",
+		"💬 Sonder drifted through the station like a secret constellation.",
+		"🔁 ➕ empathy, awareness\n➖ insularity",
+		"🎵 ponder, wander",
 	} {
 		if !strings.Contains(posted, want) {
 			t.Fatalf("formatted Matrix content missing %q:\n%s", want, posted)
@@ -513,7 +549,7 @@ func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 		t.Fatalf("expected repeated post, got %d", len(memory.Posts))
 	}
 	repeated := strings.Join(memory.Posts[1].Messages, "\n\n")
-	if !strings.Contains(repeated, "📅 Wednesday · 12 August 2026") || !strings.Contains(repeated, "📖\n") {
+	if !strings.Contains(repeated, "📅 Wednesday · 12 August 2026") || !strings.Contains(repeated, "📖 awareness of other minds") {
 		t.Fatalf("repeat did not render current content: %s", repeated)
 	}
 	if strings.Contains(repeated, "No fresh content was available") {
@@ -538,12 +574,12 @@ func TestFormatWordBodyRendersRichDictionaryEntry(t *testing.T) {
 		},
 	})
 	for _, want := range []string{
-		"📖\nto improve something harmful or unsatisfactory",
-		"🧬\nfrom Latin melior, better",
-		"💬\nGood habits can ameliorate a rough day.",
-		"🔁\n➕ improve, enhance, better\n➖ worsen, impair",
-		"🎵\ncelebrate, create, elevate, relate, nominate, ornate, imitate, vibrate",
-		"🌐\nFrench: ameliorer",
+		"📖 to improve something harmful or unsatisfactory",
+		"🧬 from Latin melior, better",
+		"💬 Good habits can ameliorate a rough day.",
+		"🔁 ➕ improve, enhance, better\n➖ worsen, impair",
+		"🎵 celebrate, create, elevate, relate, nominate, ornate, imitate, vibrate",
+		"🌐 French: ameliorer",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("rich word body missing %q:\n%s", want, body)
@@ -554,18 +590,15 @@ func TestFormatWordBodyRendersRichDictionaryEntry(t *testing.T) {
 	}
 }
 
-func TestFormatWordBodyShowsMissingThesaurusAndRhymes(t *testing.T) {
+func TestFormatWordBodyOmitsMissingThesaurusAndRhymes(t *testing.T) {
 	body := formatWordBody(model.Candidate{
 		Title:    "lacuna",
 		Body:     "a gap or missing part",
 		Metadata: map[string]string{"meaning": "a gap or missing part"},
 	})
-	for _, want := range []string{
-		"🔁\n➕ none listed\n➖ none listed",
-		"🎵\nnone found",
-	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("missing fallback section %q:\n%s", want, body)
+	for _, unwanted := range []string{"🔁", "🎵", "none listed", "none found"} {
+		if strings.Contains(body, unwanted) {
+			t.Fatalf("empty word metadata rendered %q:\n%s", unwanted, body)
 		}
 	}
 }
@@ -586,6 +619,122 @@ func TestCandidateFromRecordRebuildsLegacyWordContent(t *testing.T) {
 	}
 	if len(candidate.Messages) != 0 || candidate.Metadata["fallback_warning"] != "" {
 		t.Fatalf("legacy rendered messages survived replay restoration: %+v", candidate)
+	}
+}
+
+func TestRepeatWordRefreshesDictionaryMetadata(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "textaday.json")
+	dir := t.TempDir()
+	corpusPath := filepath.Join(dir, "words.csv")
+	dictionaryPath := filepath.Join(dir, "dictionary.json")
+	rhymePath := filepath.Join(dir, "rhymes.json")
+	if err := os.WriteFile(corpusPath, []byte("1,ameliorate,to make better,Good habits ameliorate rough days.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dictionaryPath, []byte(`{"ameliorate":{"definition":"to improve something harmful or unsatisfactory","synonyms":["improve","better"],"antonyms":["worsen"],"rhymes":["accelerate","celebrate"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rhymePath, []byte(`{"ameliorate":["accelerate","celebrate"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Streams = []model.StreamSpec{{
+		ID:        "word-of-the-day",
+		Name:      "Word of the Day",
+		Kind:      model.StreamKindPublic,
+		Room:      model.RoomSpec{Name: "Word of the Day"},
+		Schedule:  model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
+		Source:    model.SourceSpec{Kind: "vocab_csv", Path: corpusPath, DictionaryPath: dictionaryPath, RhymePath: rhymePath},
+		Selection: model.SelectionSpec{FreshFirst: true, MaxCandidates: 128},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatal(err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.store.RecordSelection(model.SelectionRecord{
+		StreamID: "word-of-the-day",
+		ItemID:   "1",
+		Title:    "ameliorate",
+		Body:     "to make better\n\nGood habits ameliorate rough days.",
+		Status:   "shown",
+		Metadata: map[string]string{"word": "ameliorate", "meaning": "to make better", "sentence": "Good habits ameliorate rough days."},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.RepeatStream(context.Background(), "word-of-the-day", time.Date(2026, 8, 12, 9, 30, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	memory, ok := service.poster.(*poster.MemoryPoster)
+	if !ok || len(memory.Posts) != 1 {
+		t.Fatalf("unexpected repeat posts: %#v", memory)
+	}
+	posted := strings.Join(memory.Posts[0].Messages, "\n\n")
+	for _, want := range []string{"🔁 ➕ improve, better\n➖ worsen", "🎵 accelerate, celebrate"} {
+		if !strings.Contains(posted, want) {
+			t.Fatalf("repeat did not refresh dictionary metadata %q:\n%s", want, posted)
+		}
+	}
+}
+
+func TestRepeatTextADayReformatsLegacyMessages(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "textaday.json")
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Streams = []model.StreamSpec{{
+		ID:       "text-a-day",
+		Name:     "Text A Day",
+		Kind:     model.StreamKindPublic,
+		Room:     model.RoomSpec{Name: "Text A Day"},
+		Schedule: model.ScheduleSpec{DailyAt: "09:00", Timezone: "UTC"},
+		Source:   model.SourceSpec{Kind: "text_a_day", URL: "https://example.com"},
+		Selection: model.SelectionSpec{
+			FreshFirst:    true,
+			MaxCandidates: 128,
+		},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	if err := service.store.RecordSelection(model.SelectionRecord{
+		StreamID: "text-a-day",
+		ItemID:   "text-a-day-001",
+		Title:    "Example Title",
+		Body:     "Text of the day:\n\n-------- Details --------\n\nAlice",
+		Messages: []string{
+			"📅 Monday · 10 August 2026\n\nText of the day:\n\n-------- Details --------\n\nAlice",
+			"-------- Content --------\n\nA useful passage.",
+		},
+		Status: "shown",
+	}); err != nil {
+		t.Fatalf("record legacy selection: %v", err)
+	}
+	if _, err := service.RepeatStream(context.Background(), "text-a-day", time.Date(2026, 8, 12, 9, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("repeat text-a-day: %v", err)
+	}
+	memory, ok := service.poster.(*poster.MemoryPoster)
+	if !ok {
+		t.Fatalf("expected memory poster, got %T", service.poster)
+	}
+	if len(memory.Posts) != 1 || len(memory.Posts[0].Messages) < 2 {
+		t.Fatalf("unexpected repeated messages: %#v", memory.Posts)
+	}
+	first := memory.Posts[0].Messages[0]
+	if !strings.HasPrefix(first, "📅 Wednesday · 12 August 2026") {
+		t.Fatalf("current date header missing from Details: %q", first)
+	}
+	if strings.Contains(first, "Text of the day:") {
+		t.Fatalf("legacy Text of the day prefix survived repeat: %q", first)
+	}
+	if !strings.Contains(first, "Details") {
+		t.Fatalf("Details missing after repeat: %q", first)
 	}
 }
 

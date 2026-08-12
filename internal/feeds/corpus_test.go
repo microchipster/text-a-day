@@ -157,3 +157,46 @@ func TestWordNetSQLiteDatabaseLoadsDictionaryEntries(t *testing.T) {
 	}
 	t.Fatal("expected serendipity fixture word")
 }
+
+func TestWordNetSQLiteDatabaseMatchesPoetAssistantEntries(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "dictionary.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`create table dictionary(word text, definition text)`,
+		`create table thesaurus(word text, word_type text, synonyms text, antonyms text)`,
+		`create table word_variants(word text, variant_number integer, stress_syllables text, last_syllable text, last_two_syllables text, last_three_syllables text, has_definition integer)`,
+		`insert into dictionary(word, definition) values ('ameliorate', 'get better'), ('ameliorate', 'to make better')`,
+		`insert into thesaurus(word, word_type, synonyms, antonyms) values ('ameliorate', 'VERB', 'meliorate,change,alter,amend,improve,better,modify', 'worsen'), ('ameliorate', 'VERB', 'meliorate,change state,turn,improve,better', 'worsen')`,
+		`insert into word_variants(word, variant_number, stress_syllables, last_syllable, last_two_syllables, last_three_syllables, has_definition) values ('ameliorate', 1, 'IY1 L IY0 E R EY2 T', 'EYT', 'EREYT', 'IYLYEREYT', 1), ('accelerate', 1, 'AE1 K S EH2 L ER0 EY2 T', 'EYT', 'EREYT', 'IYLYEREYT', 1)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	corpusPath := filepath.Join(dir, "vocab.csv")
+	if err := os.WriteFile(corpusPath, []byte("1,ameliorate,to make something better,Good habits ameliorate rough days.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpusPath, DictionaryPath: dbPath, RhymePath: dbPath}}
+	items, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d items, want one: %+v", len(items), items)
+	}
+	item := items[0]
+	if !strings.Contains(item.Metadata["synonyms"], "improve") || item.Metadata["antonyms"] != "worsen" {
+		t.Fatalf("Poet Assistant thesaurus rows not merged: %#v", item.Metadata)
+	}
+	if !strings.Contains(item.Metadata["rhymes"], "accelerate") {
+		t.Fatalf("Poet Assistant rhyme columns not merged: %#v", item.Metadata)
+	}
+}

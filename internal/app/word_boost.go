@@ -247,19 +247,15 @@ func formatWordBody(candidate model.Candidate) string {
 	if sentence != "" {
 		sections = append(sections, wordSection("Example sentence", sentence))
 	}
-	thesaurus := formatThesaurus(metadata)
-	if thesaurus == "" {
-		thesaurus = "➕ none listed\n➖ none listed"
+	if thesaurus := formatThesaurus(metadata); thesaurus != "" {
+		sections = append(sections, wordSection("Thesaurus", thesaurus))
 	}
-	sections = append(sections, wordSection("Thesaurus", thesaurus))
 	if examples := compactWordList(metadata["examples"], 2, 320); examples != "" && examples != sentence {
 		sections = append(sections, wordSection("More examples", examples))
 	}
-	rhymes := compactWordList(metadata["rhymes"], 8, 180)
-	if rhymes == "" {
-		rhymes = "none found"
+	if rhymes := compactWordList(metadata["rhymes"], 8, 180); rhymes != "" {
+		sections = append(sections, wordSection("Rhymes", rhymes))
 	}
-	sections = append(sections, wordSection("Rhymes", rhymes))
 	if translations := compactWordList(metadata["translations"], 4, 240); translations != "" {
 		sections = append(sections, wordSection("Translations", translations))
 	}
@@ -283,7 +279,7 @@ func wordSection(label, value string) string {
 	if glyph == "" {
 		glyph = "•"
 	}
-	return glyph + "\n" + strings.TrimSpace(value)
+	return glyph + " " + strings.TrimSpace(value)
 }
 
 func unicodeBold(value string) string {

@@ -328,11 +328,55 @@ func (s *Service) RepeatStream(ctx context.Context, streamID string, now time.Ti
 		return "", err
 	}
 	choice := candidateFromRecord(spec, rec)
+	if s.isWordSource(spec) {
+		choice = s.refreshWordCandidate(ctx, spec, choice)
+	}
 	post := renderCandidate(spec, choice, now).AsPost(streamID, roomID)
 	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("repeated %s to %s (%s)", streamID, roomID, rec.ItemID), nil
+}
+
+func (s *Service) refreshWordCandidate(ctx context.Context, spec model.StreamSpec, cached model.Candidate) model.Candidate {
+	source, err := s.sourceFor(spec)
+	if err != nil {
+		return cached
+	}
+	candidates, _, err := source.Candidates(ctx, s.store.StreamState(spec.ID))
+	if err != nil {
+		return cached
+	}
+	word := normalizeWordTitle(cached.Title)
+	for _, current := range candidates {
+		if current.ItemID != cached.ItemID && normalizeWordTitle(current.Title) != word {
+			continue
+		}
+		metadata := cloneMetadata(current.Metadata)
+		for key, value := range cached.Metadata {
+			if strings.TrimSpace(value) != "" {
+				metadata[key] = value
+			}
+		}
+		cached.Metadata = metadata
+		if meaning := firstWordMetadata(metadata, "meaning", "definition"); meaning != "" || strings.TrimSpace(metadata["sentence"]) != "" {
+			parts := make([]string, 0, 2)
+			if meaning != "" {
+				parts = append(parts, meaning)
+			}
+			if sentence := strings.TrimSpace(metadata["sentence"]); sentence != "" {
+				parts = append(parts, sentence)
+			}
+			cached.Body = strings.Join(parts, "\n\n")
+		}
+		return cached
+	}
+	return cached
+}
+
+func normalizeWordTitle(value string) string {
+	value = strings.TrimSpace(strings.TrimPrefix(value, "🔤 "))
+	return strings.ToLower(value)
 }
 
 func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time) (string, error) {
@@ -613,6 +657,17 @@ func candidateFromRecord(spec model.StreamSpec, rec model.SelectionRecord) model
 		candidate.Messages = nil
 		delete(candidate.Metadata, "fallback_warning")
 	}
+	if isTextADaySpec(spec) {
+		candidate.Messages = withoutTextADayHeader(candidate.Messages)
+		if len(candidate.Messages) > 0 {
+			candidate.Body = strings.Join(candidate.Messages, "\n\n")
+		} else {
+			candidate.Body = withoutTextADayPrefix(candidate.Body)
+		}
+	}
+	if isQuoteKind(spec.Source.Kind) {
+		candidate.Messages = withoutLegacyQuoteTitle(candidate.Title, withoutDailyHeader(candidate.Messages))
+	}
 	return candidate
 }
 
@@ -620,8 +675,10 @@ func rawCandidate(spec model.StreamSpec, candidate model.Candidate) model.Candid
 	raw := candidate
 	raw.Messages = append([]string(nil), candidate.Messages...)
 	raw.Metadata = cloneMetadata(candidate.Metadata)
-	if isQuoteKind(spec.Source.Kind) {
-		raw.Messages = withoutDailyHeader(raw.Messages)
+	if isTextADaySpec(spec) {
+		raw.Messages = withoutTextADayHeader(raw.Messages)
+	} else if isQuoteKind(spec.Source.Kind) {
+		raw.Messages = withoutLegacyQuoteTitle(candidate.Title, withoutDailyHeader(raw.Messages))
 	}
 	return raw
 }
@@ -634,10 +691,21 @@ func renderCandidate(spec model.StreamSpec, candidate model.Candidate, now time.
 		rendered.Title = boldWordTitle(rendered.Title)
 	}
 	if isQuoteKind(spec.Source.Kind) {
-		rendered.Messages = withoutDailyHeader(rendered.Messages)
+		rendered.Messages = withoutLegacyQuoteTitle(rendered.Title, withoutDailyHeader(rendered.Messages))
 		if len(rendered.Messages) == 0 {
-			rendered.Messages = []string{rendered.Title, rendered.Body}
+			if strings.TrimSpace(rendered.Body) != "" {
+				rendered.Messages = []string{rendered.Body}
+			} else {
+				rendered.Messages = []string{rendered.Title}
+			}
 		}
+		rendered.Messages = withDailyHeader(now, rendered.Messages, rendered.Title, rendered.Body)
+	} else if isTextADaySpec(spec) {
+		rendered.Messages = withoutTextADayHeader(rendered.Messages)
+		if len(rendered.Messages) == 0 && strings.TrimSpace(rendered.Body) != "" {
+			rendered.Messages = []string{withoutTextADayPrefix(rendered.Body)}
+		}
+		rendered.Messages = withDailyHeader(now, rendered.Messages, rendered.Title, rendered.Body)
 	} else {
 		rendered.Messages = withDailyHeader(now, rendered.Messages, rendered.Title, rendered.Body)
 	}
@@ -652,6 +720,10 @@ func isWordKind(kind string) bool {
 func isQuoteKind(kind string) bool {
 	kind = normalizeKind(kind)
 	return kind == "quote_csv" || kind == "quote" || kind == "quote_text"
+}
+
+func isTextADaySpec(spec model.StreamSpec) bool {
+	return spec.ID == "text-a-day" || normalizeKind(spec.Source.Kind) == "text_a_day"
 }
 
 func cloneMetadata(in map[string]string) map[string]string {
@@ -685,6 +757,45 @@ func withoutDailyHeader(messages []string) []string {
 		messages[0] = messages[0][separator+2:]
 	} else {
 		messages = messages[1:]
+	}
+	return messages
+}
+
+func withoutTextADayHeader(messages []string) []string {
+	messages = withoutDailyHeader(messages)
+	for i := 0; i < len(messages); i++ {
+		if strings.HasPrefix(strings.TrimSpace(messages[i]), "📅 ") {
+			messages = append(messages[:i], messages[i+1:]...)
+			i--
+			continue
+		}
+		cleaned := withoutTextADayPrefix(messages[i])
+		if strings.TrimSpace(cleaned) == "" {
+			messages = append(messages[:i], messages[i+1:]...)
+			i--
+			continue
+		}
+		messages[i] = cleaned
+		break
+	}
+	return messages
+}
+
+func withoutTextADayPrefix(value string) string {
+	trimmed := strings.TrimLeft(value, " \t\r\n")
+	const prefix = "Text of the day:"
+	if !strings.HasPrefix(trimmed, prefix) {
+		return value
+	}
+	return strings.TrimLeft(trimmed[len(prefix):], " \t\r\n")
+}
+
+func withoutLegacyQuoteTitle(title string, messages []string) []string {
+	if len(messages) < 2 || !strings.EqualFold(strings.TrimSpace(messages[0]), strings.TrimSpace(title)) {
+		return messages
+	}
+	if strings.Contains(messages[1], "— "+strings.TrimSpace(title)) {
+		return append([]string(nil), messages[1:]...)
 	}
 	return messages
 }
@@ -1251,7 +1362,8 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 		if roomErr != nil {
 			return "", roomErr
 		}
-		messages := append([]string{warning}, withDailyHeader(now, []string{choice.Title, choice.Body}, choice.Title, choice.Body)...)
+		rendered := renderCandidate(spec, rawCandidate(spec, choice), now)
+		messages := append([]string{warning}, rendered.Messages...)
 		if err := s.poster.PostMessages(ctx, roomID, messages); err != nil {
 			return "", err
 		}
@@ -1261,7 +1373,9 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 	if err != nil {
 		return "", err
 	}
-	messages := withDailyHeader(now, result.Messages, result.Candidate.Title, result.Candidate.Body)
+	raw := rawCandidate(spec, result.Candidate)
+	rendered := renderCandidate(spec, raw, now)
+	messages := rendered.Messages
 	if err := s.poster.PostMessages(ctx, roomID, messages); err != nil {
 		return "", err
 	}
@@ -1270,7 +1384,7 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 	state.RoomID = roomID
 	state.SpaceID = spec.Room.SpaceID
 	state.LastRunAt = now.UTC()
-	state.LastItemID = result.Candidate.ItemID
+	state.LastItemID = raw.ItemID
 	state.Progress = map[string]string{"day_key": result.Document.DayKey}
 	if err := s.store.UpdateStreamState(state); err != nil {
 		return "", err
@@ -1278,18 +1392,18 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 	rec := model.SelectionRecord{
 		StreamID:           spec.ID,
 		RoomID:             roomID,
-		SourceID:           result.Candidate.SourceID,
-		ItemID:             result.Candidate.ItemID,
-		ContentFingerprint: result.Candidate.Fingerprint(),
-		Title:              result.Candidate.Title,
-		Body:               result.Candidate.Body,
-		Messages:           append([]string(nil), messages...),
+		SourceID:           raw.SourceID,
+		ItemID:             raw.ItemID,
+		ContentFingerprint: raw.Fingerprint(),
+		Title:              raw.Title,
+		Body:               raw.Body,
+		Messages:           append([]string(nil), raw.Messages...),
 		Status:             "shown",
 		Reason:             "text-a-day",
 		SelectedAt:         now.UTC(),
 		ShownAt:            now.UTC(),
-		Weight:             result.Candidate.Weight,
-		Metadata:           result.Candidate.Metadata,
+		Weight:             raw.Weight,
+		Metadata:           raw.Metadata,
 	}
 	if err := s.store.RecordSelection(rec); err != nil {
 		return "", err
