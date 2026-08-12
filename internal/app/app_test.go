@@ -434,12 +434,12 @@ func TestFormatWordBodyRendersRichDictionaryEntry(t *testing.T) {
 		},
 	})
 	for _, want := range []string{
-		"━━ Definition ━━\nto improve something harmful or unsatisfactory",
-		"━━ Etymology ━━\nfrom Latin melior, better",
-		"━━ Example sentence ━━\nGood habits can ameliorate a rough day.",
-		"━━ Thesaurus ━━\nSynonyms: improve, enhance, better\nAntonyms: worsen, impair",
-		"━━ Rhymes ━━\ncelebrate, create, elevate, relate, nominate, ornate, imitate, vibrate",
-		"━━ Translations ━━\nFrench: ameliorer",
+		"✦ 𝗗𝗘𝗙𝗜𝗡𝗜𝗧𝗜𝗢𝗡\nto improve something harmful or unsatisfactory",
+		"✦ 𝗘𝗧𝗬𝗠𝗢𝗟𝗢𝗚𝗬\nfrom Latin melior, better",
+		"✦ 𝗘𝗫𝗔𝗠𝗣𝗟𝗘 𝗦𝗘𝗡𝗧𝗘𝗡𝗖𝗘\nGood habits can ameliorate a rough day.",
+		"✦ 𝗧𝗛𝗘𝗦𝗔𝗨𝗥𝗨𝗦\nSynonyms: improve, enhance, better\nAntonyms: worsen, impair",
+		"✦ 𝗥𝗛𝗬𝗠𝗘𝗦\ncelebrate, create, elevate, relate, nominate, ornate, imitate, vibrate",
+		"✦ 𝗧𝗥𝗔𝗡𝗦𝗟𝗔𝗧𝗜𝗢𝗡𝗦\nFrench: ameliorer",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("rich word body missing %q:\n%s", want, body)

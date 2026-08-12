@@ -395,6 +395,7 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 			choice = boosted
 		}
 		choice.Body = formatWordBody(choice)
+		choice.Title = boldWordTitle(choice.Title)
 	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {
@@ -456,6 +457,7 @@ func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.T
 			choice = boosted
 		}
 		choice.Body = formatWordBody(choice)
+		choice.Title = boldWordTitle(choice.Title)
 	}
 	return PreviewResult{Spec: spec, Candidate: choice, Decision: decision}, nil
 }
@@ -591,6 +593,7 @@ func (s *Service) postFallback(ctx context.Context, spec model.StreamSpec, choic
 	choice.Messages = append([]string{warning}, withDailyHeader(now, choice.Messages, choice.Title, choice.Body)...)
 	if s.isWordSource(spec) {
 		choice.Body = formatWordBody(choice)
+		choice.Title = boldWordTitle(choice.Title)
 	}
 	post := choice.AsPost(spec.ID, roomID)
 	if s.isWordSource(spec) {
@@ -614,7 +617,7 @@ func cloneMetadata(in map[string]string) map[string]string {
 }
 
 func withDailyHeader(now time.Time, messages []string, title, body string) []string {
-	header := fmt.Sprintf("📅 %s", now.Format("Monday, January 2, 2006"))
+	header := fmt.Sprintf("📅 %s · %s", now.Format("Monday"), now.Format("2 January 2006"))
 	if len(messages) == 0 {
 		messages = []string{title, body}
 	}
@@ -626,10 +629,10 @@ func withDailyHeader(now time.Time, messages []string, title, body string) []str
 
 func boldWordTitle(title string) string {
 	title = strings.TrimSpace(title)
-	if title == "" || strings.HasPrefix(title, "**") {
+	if title == "" || strings.HasPrefix(title, "🔤 ") {
 		return title
 	}
-	return "**🔤 " + title + "**"
+	return "🔤 " + unicodeBold(title)
 }
 
 func attributableQuotes(candidates []model.Candidate) []model.Candidate {

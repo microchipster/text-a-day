@@ -34,22 +34,46 @@ func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec,
 	if modelName == "" {
 		return candidate, false, errors.New("word OpenRouter model is required")
 	}
-	sentence, err := s.requestWordSentence(ctx, apiKey, baseURL, modelName, wordBoostPrompt(spec, candidate))
+	result, err := s.requestWordSentence(ctx, apiKey, baseURL, modelName, wordBoostPrompt(spec, candidate))
 	if err != nil {
 		return candidate, false, err
 	}
-	if sentence == "" {
+	if result.Sentence == "" {
 		return candidate, false, errors.New("empty word sentence boost")
 	}
-	return applyWordSentenceBoost(candidate, sentence), true, nil
+	boosted := applyWordSentenceBoost(candidate, result.Sentence)
+	boosted.Metadata = cloneMetadata(boosted.Metadata)
+	if len(result.Synonyms) > 0 {
+		boosted.Metadata["synonyms"] = strings.Join(result.Synonyms, ", ")
+	}
+	if len(result.Antonyms) > 0 {
+		boosted.Metadata["antonyms"] = strings.Join(result.Antonyms, ", ")
+	}
+	if len(result.Rhymes) > 0 {
+		boosted.Metadata["rhymes"] = strings.Join(result.Rhymes, ", ")
+	}
+	return boosted, true, nil
 }
 
-func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, modelName, prompt string) (string, error) {
+type wordBoostResult struct {
+	Sentence string   `json:"sentence"`
+	Synonyms []string `json:"synonyms"`
+	Antonyms []string `json:"antonyms"`
+	Rhymes   []string `json:"rhymes"`
+}
+
+func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, modelName, prompt string) (wordBoostResult, error) {
 	key := requestCacheKey("word-sentence", apiKey, baseURL, modelName, prompt)
 	if cached, ok, backoff := s.cachedRequest(key, cacheNow()); ok {
-		return cached, nil
+		var result wordBoostResult
+		if err := json.Unmarshal([]byte(cached), &result); err == nil {
+			return result, nil
+		}
+		if strings.TrimSpace(cached) != "" {
+			return wordBoostResult{Sentence: normalizeWordSentence(cached)}, nil
+		}
 	} else if backoff {
-		return "", errors.New("word sentence request is in failure backoff")
+		return wordBoostResult{}, errors.New("word sentence request is in failure backoff")
 	}
 	requestBody := openRouterChatCompletionRequest{
 		Model:       modelName,
@@ -64,39 +88,59 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 	var response openRouterChatCompletionResponse
 	if err := s.openRouterChatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
 		_ = s.cacheRequestFailure(key, cacheNow())
-		return "", err
+		return wordBoostResult{}, err
 	}
 	if len(response.Choices) == 0 {
 		_ = s.cacheRequestFailure(key, cacheNow())
-		return "", errors.New("openrouter response did not include choices")
+		return wordBoostResult{}, errors.New("openrouter response did not include choices")
 	}
-	sentence, err := decodeWordSentence(response.Choices[0].Message.Content)
+	result, err := decodeWordBoost(response.Choices[0].Message.Content)
 	if err != nil {
 		_ = s.cacheRequestFailure(key, cacheNow())
-		return "", err
+		return wordBoostResult{}, err
 	}
-	if err := s.cacheRequestSuccess(key, sentence); err != nil {
-		return "", err
+	data, err := json.Marshal(result)
+	if err != nil {
+		return wordBoostResult{}, err
 	}
-	return sentence, nil
+	if err := s.cacheRequestSuccess(key, string(data)); err != nil {
+		return wordBoostResult{}, err
+	}
+	return result, nil
 }
 
-func decodeWordSentence(raw string) (string, error) {
+func decodeWordBoost(raw string) (wordBoostResult, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", errors.New("openrouter response was empty")
+		return wordBoostResult{}, errors.New("openrouter response was empty")
 	}
-	if strings.HasPrefix(raw, "{") {
-		var payload map[string]any
-		if err := json.Unmarshal([]byte(raw), &payload); err == nil {
-			for _, key := range []string{"sentence", "example", "text", "content", "output"} {
-				if value, ok := payload[key]; ok {
-					if sentence := strings.TrimSpace(fmt.Sprint(value)); sentence != "" {
-						return normalizeWordSentence(sentence), nil
-					}
+	jsonText := raw
+	if start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}'); start >= 0 && end > start {
+		jsonText = raw[start : end+1]
+	}
+	var result wordBoostResult
+	if err := json.Unmarshal([]byte(jsonText), &result); err == nil && strings.TrimSpace(result.Sentence) != "" {
+		result.Sentence = normalizeWordSentence(result.Sentence)
+		return result, nil
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(jsonText), &payload); err == nil {
+		result := wordBoostResult{
+			Synonyms: wordListValue(payload["synonyms"]),
+			Antonyms: wordListValue(payload["antonyms"]),
+			Rhymes:   wordListValue(payload["rhymes"]),
+		}
+		for _, key := range []string{"sentence", "example", "text", "content", "output"} {
+			if value, ok := payload[key]; ok {
+				if sentence := strings.TrimSpace(fmt.Sprint(value)); sentence != "" {
+					result.Sentence = normalizeWordSentence(sentence)
+					return result, nil
 				}
 			}
 		}
+	}
+	if sentence := recoverTruncatedSentence(raw); sentence != "" {
+		return wordBoostResult{Sentence: normalizeWordSentence(sentence)}, nil
 	}
 	if idx := strings.IndexByte(raw, '\n'); idx >= 0 {
 		raw = raw[:idx]
@@ -105,9 +149,42 @@ func decodeWordSentence(raw string) (string, error) {
 	raw = strings.TrimPrefix(raw, "Sentence:")
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", errors.New("openrouter response was empty")
+		return wordBoostResult{}, errors.New("openrouter response was empty")
 	}
-	return normalizeWordSentence(raw), nil
+	return wordBoostResult{Sentence: normalizeWordSentence(raw)}, nil
+}
+
+func wordListValue(value any) []string {
+	switch values := value.(type) {
+	case []any:
+		result := make([]string, 0, len(values))
+		for _, value := range values {
+			if text := strings.TrimSpace(fmt.Sprint(value)); text != "" {
+				result = append(result, text)
+			}
+		}
+		return result
+	case string:
+		return strings.FieldsFunc(values, func(r rune) bool { return r == ',' || r == ';' || r == '\n' || r == '|' })
+	default:
+		return nil
+	}
+}
+
+func recoverTruncatedSentence(raw string) string {
+	marker := strings.Index(raw, `"sentence"`)
+	if marker < 0 {
+		return ""
+	}
+	remainder := raw[marker+len(`"sentence"`):]
+	colon := strings.IndexByte(remainder, ':')
+	if colon < 0 {
+		return ""
+	}
+	value := strings.TrimSpace(remainder[colon+1:])
+	value = strings.TrimPrefix(value, `"`)
+	value = strings.TrimRight(value, `"}`)
+	return strings.TrimSpace(value)
 }
 
 func normalizeWordSentence(sentence string) string {
@@ -170,15 +247,19 @@ func formatWordBody(candidate model.Candidate) string {
 	if sentence != "" {
 		sections = append(sections, wordSection("Example sentence", sentence))
 	}
-	if thesaurus := formatThesaurus(metadata); thesaurus != "" {
-		sections = append(sections, wordSection("Thesaurus", thesaurus))
+	thesaurus := formatThesaurus(metadata)
+	if thesaurus == "" {
+		thesaurus = "Synonyms · not listed in local dictionary"
 	}
+	sections = append(sections, wordSection("Thesaurus", thesaurus))
 	if examples := compactWordList(metadata["examples"], 2, 320); examples != "" && examples != sentence {
 		sections = append(sections, wordSection("More examples", examples))
 	}
-	if rhymes := compactWordList(metadata["rhymes"], 8, 180); rhymes != "" {
-		sections = append(sections, wordSection("Rhymes", rhymes))
+	rhymes := compactWordList(metadata["rhymes"], 8, 180)
+	if rhymes == "" {
+		rhymes = "♪ no close matches found"
 	}
+	sections = append(sections, wordSection("Rhymes", rhymes))
 	if translations := compactWordList(metadata["translations"], 4, 240); translations != "" {
 		sections = append(sections, wordSection("Translations", translations))
 	}
@@ -189,7 +270,24 @@ func formatWordBody(candidate model.Candidate) string {
 }
 
 func wordSection(label, value string) string {
-	return "━━ " + label + " ━━\n" + strings.TrimSpace(value)
+	return "✦ " + unicodeBold(strings.ToUpper(label)) + "\n" + strings.TrimSpace(value)
+}
+
+func unicodeBold(value string) string {
+	var builder strings.Builder
+	for _, r := range value {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			builder.WriteRune('𝗔' + (r - 'A'))
+		case r >= 'a' && r <= 'z':
+			builder.WriteRune('𝗮' + (r - 'a'))
+		case r >= '0' && r <= '9':
+			builder.WriteRune('𝟬' + (r - '0'))
+		default:
+			builder.WriteRune(r)
+		}
+	}
+	return builder.String()
 }
 
 func firstWordMetadata(metadata map[string]string, keys ...string) string {
@@ -248,7 +346,7 @@ func wordBoostPrompt(spec model.StreamSpec, candidate model.Candidate) string {
 	var builder strings.Builder
 	builder.WriteString("Write one vivid example sentence for this vocabulary word.\n")
 	builder.WriteString("Use creative license, but stay faithful to the meaning. Make it memorable, stylish, and natural.\n")
-	builder.WriteString("Return JSON only as {\"sentence\":\"...\"}. Do not add bullets, commentary, or more than one sentence.\n\n")
+	builder.WriteString("Return JSON only as {\"sentence\":\"...\",\"synonyms\":[\"...\"],\"antonyms\":[\"...\"],\"rhymes\":[\"...\"]}. Give 3-6 concise synonyms, 2-4 useful antonyms, and 4-8 genuine rhymes when known. Never invent a rhyme; use an empty array when unsure. Do not add bullets, commentary, or more than one example sentence.\n\n")
 	fmt.Fprintf(&builder, "stream: %s\n", spec.ID)
 	fmt.Fprintf(&builder, "word: %s\n", strings.TrimSpace(candidate.Title))
 	if meaning := strings.TrimSpace(candidate.Metadata["meaning"]); meaning != "" {
