@@ -32,8 +32,10 @@ or provide another config with `--config /absolute/path/config.yaml`.
 Required assets depend on enabled streams:
 
 - `quotes.csv` required for enabled Quote of the Day stream.
-- `vocab.csv` required for enabled Word of the Day stream.
-- `dictionary.db` supplies word definitions, synonyms, etymology, and rhymes.
+- `vocab.csv` seeds enabled Word of the Day stream with curated meanings and
+  example sentences.
+- `dictionary.db` supplies word definitions, synonyms, etymology, and rhymes;
+  dictionary-only words supplement CSV candidates when source limit allows.
 - `known_words.txt` supplies excluded/known words and may be empty.
 - `word_histogram.csv` is optional familiarity data; missing file means no histogram bias.
 - `data/` stores runtime state, cache, and selection history; do not put source assets there.

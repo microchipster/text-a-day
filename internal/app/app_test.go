@@ -482,10 +482,10 @@ func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 	for _, want := range []string{
 		"📅 Tuesday · 11 August 2026",
 		boldWordTitle("sonder"),
-		"✦ 𝗗𝗘𝗙𝗜𝗡𝗜𝗧𝗜𝗢𝗡",
-		"✦ 𝗘𝗫𝗔𝗠𝗣𝗟𝗘 𝗦𝗘𝗡𝗧𝗘𝗡𝗖𝗘\nSonder drifted through the station like a secret constellation.",
-		"✦ 𝗧𝗛𝗘𝗦𝗔𝗨𝗥𝗨𝗦",
-		"✦ 𝗥𝗛𝗬𝗠𝗘𝗦\nponder, wander",
+		"◈ Definition\nawareness of other minds",
+		"✎ Example sentence\nSonder drifted through the station like a secret constellation.",
+		"↔ Thesaurus",
+		"♫ Rhymes\nponder, wander",
 	} {
 		if !strings.Contains(posted, want) {
 			t.Fatalf("formatted Matrix content missing %q:\n%s", want, posted)
@@ -518,12 +518,12 @@ func TestFormatWordBodyRendersRichDictionaryEntry(t *testing.T) {
 		},
 	})
 	for _, want := range []string{
-		"✦ 𝗗𝗘𝗙𝗜𝗡𝗜𝗧𝗜𝗢𝗡\nto improve something harmful or unsatisfactory",
-		"✦ 𝗘𝗧𝗬𝗠𝗢𝗟𝗢𝗚𝗬\nfrom Latin melior, better",
-		"✦ 𝗘𝗫𝗔𝗠𝗣𝗟𝗘 𝗦𝗘𝗡𝗧𝗘𝗡𝗖𝗘\nGood habits can ameliorate a rough day.",
-		"✦ 𝗧𝗛𝗘𝗦𝗔𝗨𝗥𝗨𝗦\nSynonyms: improve, enhance, better\nAntonyms: worsen, impair",
-		"✦ 𝗥𝗛𝗬𝗠𝗘𝗦\ncelebrate, create, elevate, relate, nominate, ornate, imitate, vibrate",
-		"✦ 𝗧𝗥𝗔𝗡𝗦𝗟𝗔𝗧𝗜𝗢𝗡𝗦\nFrench: ameliorer",
+		"◈ Definition\nto improve something harmful or unsatisfactory",
+		"⌁ Etymology\nfrom Latin melior, better",
+		"✎ Example sentence\nGood habits can ameliorate a rough day.",
+		"↔ Thesaurus\nSynonyms: improve, enhance, better\nAntonyms: worsen, impair",
+		"♫ Rhymes\ncelebrate, create, elevate, relate, nominate, ornate, imitate, vibrate",
+		"文 Translations\nFrench: ameliorer",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("rich word body missing %q:\n%s", want, body)
@@ -531,6 +531,84 @@ func TestFormatWordBodyRendersRichDictionaryEntry(t *testing.T) {
 	}
 	if strings.Contains(body, "extra-rhyme") {
 		t.Fatalf("rhymes were not capped:\n%s", body)
+	}
+}
+
+func TestFormatWordBodyShowsMissingThesaurusAndRhymes(t *testing.T) {
+	body := formatWordBody(model.Candidate{
+		Title:    "lacuna",
+		Body:     "a gap or missing part",
+		Metadata: map[string]string{"meaning": "a gap or missing part"},
+	})
+	for _, want := range []string{
+		"↔ Thesaurus\nSynonyms · not listed in local dictionary",
+		"♫ Rhymes\n♪ no close matches found",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing fallback section %q:\n%s", want, body)
+		}
+	}
+}
+
+func TestRunStreamUsesDictionaryWordsAfterSeedCorpus(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "textaday.json")
+	dir := t.TempDir()
+	corpusPath := filepath.Join(dir, "words.csv")
+	dictionaryPath := filepath.Join(dir, "dictionary.json")
+	if err := os.WriteFile(corpusPath, []byte("1,serendipity,a happy accident,The discovery felt like serendipity.\n"), 0o644); err != nil {
+		t.Fatalf("write corpus: %v", err)
+	}
+	if err := os.WriteFile(dictionaryPath, []byte(`{
+  "ephemeral":{"definition":"lasting for a short time"},
+  "luminous":{"definition":"full of or giving off light"},
+  "wistful":{"definition":"showing a vague or regretful longing"}
+}`), 0o644); err != nil {
+		t.Fatalf("write dictionary: %v", err)
+	}
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Streams = []model.StreamSpec{{
+		ID:       "word-of-the-day",
+		Name:     "Word of the Day",
+		Kind:     model.StreamKindPublic,
+		Room:     model.RoomSpec{Name: "Word of the Day"},
+		Schedule: model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
+		Source:   model.SourceSpec{Kind: "vocab_csv", Path: corpusPath, DictionaryPath: dictionaryPath},
+		Selection: model.SelectionSpec{
+			FreshFirst:      true,
+			RepeatDelayDays: 3650,
+			MaxCandidates:   4,
+		},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	for day := 0; day < 4; day++ {
+		now := time.Date(2026, 8, 11+day, 9, 30, 0, 0, time.UTC)
+		if _, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], now); err != nil {
+			t.Fatalf("run %d: %v", day+1, err)
+		}
+	}
+	memory, ok := service.poster.(*poster.MemoryPoster)
+	if !ok {
+		t.Fatalf("expected memory poster, got %T", service.poster)
+	}
+	if len(memory.Posts) != 4 {
+		t.Fatalf("expected four fresh posts, got %d", len(memory.Posts))
+	}
+	seen := make(map[string]struct{}, len(memory.Posts))
+	for _, post := range memory.Posts {
+		if strings.Contains(strings.Join(post.Messages, "\n\n"), "No fresh content was available") {
+			t.Fatalf("unexpected stale-content warning: %+v", post.Messages)
+		}
+		if _, duplicate := seen[post.ItemID]; duplicate {
+			t.Fatalf("repeated candidate before source exhausted: %q", post.ItemID)
+		}
+		seen[post.ItemID] = struct{}{}
 	}
 }
 

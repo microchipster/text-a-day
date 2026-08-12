@@ -14,7 +14,11 @@ may contain `definition`, `etymology`, `synonyms`, `examples`, and
 `source.rhyme_path` accepts the same SQLite database, a JSON file keyed by
 normalized word with an array of rhyme words, or a frozen HTTPS URL to either
 format. The bot adds these fields to candidate metadata and includes the
-definition and first example in the posted body.
+definition and first example in the posted body. For vocabulary streams,
+dictionary entries not already present in `vocab.csv` supplement the CSV
+candidate pool until configured candidate limit is reached. This lets the
+offline dictionary provide a substantial pool while CSV rows remain useful
+for curated meanings and example sentences.
 
 WordNet 3.0 is a suitable source for definitions, synonyms, and lexical
 relations. CMUdict is a suitable source for pronunciation-derived rhymes. Do

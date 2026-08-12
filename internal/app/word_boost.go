@@ -270,7 +270,19 @@ func formatWordBody(candidate model.Candidate) string {
 }
 
 func wordSection(label, value string) string {
-	return "✦ " + unicodeBold(strings.ToUpper(label)) + "\n" + strings.TrimSpace(value)
+	glyph := map[string]string{
+		"Definition":       "◈",
+		"Etymology":        "⌁",
+		"Example sentence": "✎",
+		"Thesaurus":        "↔",
+		"More examples":    "⋯",
+		"Rhymes":           "♫",
+		"Translations":     "文",
+	}[label]
+	if glyph == "" {
+		glyph = "•"
+	}
+	return glyph + " " + label + "\n" + strings.TrimSpace(value)
 }
 
 func unicodeBold(value string) string {

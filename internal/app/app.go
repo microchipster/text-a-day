@@ -866,7 +866,11 @@ func (s *Service) sourceFor(spec model.StreamSpec) (feeds.Source, error) {
 			source = &feeds.QuoteSource{Spec: spec.Source}
 			break
 		}
-		source = &feeds.CorpusSource{Spec: spec.Source}
+		corpusSpec := spec.Source
+		if corpusSpec.Limit <= 0 && spec.Selection.MaxCandidates > 0 {
+			corpusSpec.Limit = spec.Selection.MaxCandidates
+		}
+		source = &feeds.CorpusSource{Spec: corpusSpec}
 	case "html":
 		source = &feeds.HTMLSource{Spec: spec.Source}
 	case "book":

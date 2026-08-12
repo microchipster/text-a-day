@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -50,7 +51,9 @@ func (c *CorpusSource) Candidates(ctx context.Context, state model.StreamState) 
 	histogram := loadWordHistogram(ctx, c.Spec.HistogramPath)
 	dictionary := loadWordEnrichment(ctx, c.Spec.DictionaryPath)
 	rhymes := loadWordRhymes(ctx, c.Spec.RhymePath)
+	isVocabulary := NormalizeKind(c.Spec.Kind) == "vocab_csv" || NormalizeKind(c.Spec.Kind) == "vocab"
 	items := make([]model.Candidate, 0, len(records))
+	seenWords := make(map[string]struct{}, len(records))
 	for i, record := range records {
 		if len(record) == 0 {
 			continue
@@ -67,16 +70,56 @@ func (c *CorpusSource) Candidates(ctx context.Context, state model.StreamState) 
 		if shouldSkipCorpusCandidate(candidate, skipWords, c.Spec.Kind) {
 			continue
 		}
-		if NormalizeKind(c.Spec.Kind) == "vocab_csv" || NormalizeKind(c.Spec.Kind) == "vocab" {
+		if isVocabulary {
 			applyWordEnrichment(&candidate, dictionary, rhymes)
 			candidate.Weight = vocabularyWeight(candidate, histogram, c.Spec.WeightBias)
+			seenWords[normalizeWord(candidate.Title)] = struct{}{}
 		}
 		items = append(items, candidate)
 		if c.Spec.Limit > 0 && len(items) >= c.Spec.Limit {
 			break
 		}
 	}
+	if isVocabulary {
+		for _, word := range sortedDictionaryWords(dictionary) {
+			if c.Spec.Limit > 0 && len(items) >= c.Spec.Limit {
+				break
+			}
+			if _, seen := seenWords[word]; seen || dictionary[word].Definition == "" {
+				continue
+			}
+			candidate := dictionaryCandidate(c.Spec.Path, word, dictionary[word])
+			if shouldSkipCorpusCandidate(candidate, skipWords, c.Spec.Kind) {
+				continue
+			}
+			applyWordEnrichment(&candidate, dictionary, rhymes)
+			candidate.Weight = vocabularyWeight(candidate, histogram, c.Spec.WeightBias)
+			items = append(items, candidate)
+			seenWords[word] = struct{}{}
+		}
+	}
 	return items, state, nil
+}
+
+func sortedDictionaryWords(dictionary map[string]wordEnrichment) []string {
+	words := make([]string, 0, len(dictionary))
+	for word := range dictionary {
+		words = append(words, word)
+	}
+	sort.Strings(words)
+	return words
+}
+
+func dictionaryCandidate(sourceID, word string, entry wordEnrichment) model.Candidate {
+	definition := strings.TrimSpace(entry.Definition)
+	return model.Candidate{
+		SourceID: sourceID,
+		ItemID:   "dictionary:" + word,
+		Title:    word,
+		Body:     definition,
+		Weight:   1,
+		Metadata: map[string]string{"word": word, "meaning": definition},
+	}
 }
 
 func applyWordEnrichment(candidate *model.Candidate, dictionary map[string]wordEnrichment, rhymes map[string][]string) {

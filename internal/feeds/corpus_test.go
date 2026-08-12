@@ -83,6 +83,35 @@ func TestCorpusSourceAddsDictionaryAndRhymeEnrichment(t *testing.T) {
 	}
 }
 
+func TestCorpusSourceAddsDictionaryOnlyCandidates(t *testing.T) {
+	dir := t.TempDir()
+	corpus := filepath.Join(dir, "vocab.csv")
+	if err := os.WriteFile(corpus, []byte("1,serendipity,a happy accident,The find felt serendipitous.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dictionary := filepath.Join(dir, "wordnet.json")
+	if err := os.WriteFile(dictionary, []byte(`{
+  "ephemeral":{"definition":"lasting for a short time","synonyms":["brief"]},
+  "luminous":{"definition":"full of or giving off light","synonyms":["bright"]}
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus, DictionaryPath: dictionary, Limit: 3}}
+	items, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("got %d items, want CSV item plus two dictionary items: %+v", len(items), items)
+	}
+	if items[1].ItemID != "dictionary:ephemeral" || items[2].ItemID != "dictionary:luminous" {
+		t.Fatalf("dictionary candidates not stable or sorted: %+v", items)
+	}
+	if items[1].Metadata["definition"] != "lasting for a short time" {
+		t.Fatalf("dictionary metadata missing: %#v", items[1].Metadata)
+	}
+}
+
 func TestWordNetSQLiteDatabaseLoadsDictionaryEntries(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "dictionary.db")
 	db, err := sql.Open("sqlite", dbPath)
