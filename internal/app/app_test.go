@@ -213,6 +213,9 @@ func TestRunStreamSkipsRejectedQuoteAndFallsBack(t *testing.T) {
 	if got := memory.Posts[0].Messages; len(got) == 0 || !strings.Contains(got[0], "rejected by AI") {
 		t.Fatalf("unexpected fallback warning: %#v", got)
 	}
+	if strings.Contains(strings.Join(memory.Posts[0].Messages, "\n\n"), "📅 ") {
+		t.Fatalf("quote fallback unexpectedly had daily header: %#v", memory.Posts[0].Messages)
+	}
 	if !service.store.NeverShow("q1") {
 		t.Fatalf("expected rejected quote to be marked never-show")
 	}
@@ -278,6 +281,9 @@ func TestRunStreamContinuesWhenQuoteJudgeIsUnavailable(t *testing.T) {
 	}
 	if service.store.NeverShow("q1") {
 		t.Fatalf("did not expect judge outage to mark quote never-show")
+	}
+	if strings.Contains(strings.Join(append([]string{memory.Posts[0].Title, memory.Posts[0].Body}, memory.Posts[0].Messages...), "\n\n"), "📅 ") {
+		t.Fatalf("quote unexpectedly had daily header: %+v", memory.Posts[0])
 	}
 	if !strings.Contains(result, "posted quote-of-the-day") {
 		t.Fatalf("unexpected result: %q", result)
@@ -414,6 +420,84 @@ func TestRunStreamKeepsOriginalWordSentenceWhenBoostUnavailable(t *testing.T) {
 	}
 	if _, ok := memory.Posts[0].Metadata["sentence_original"]; ok {
 		t.Fatalf("did not expect original sentence marker when boost fails")
+	}
+}
+
+func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "textaday.json")
+	dir := t.TempDir()
+	corpusPath := filepath.Join(dir, "words.csv")
+	dictionaryPath := filepath.Join(dir, "dictionary.json")
+	rhymePath := filepath.Join(dir, "rhymes.json")
+	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,The train carried a hush of strangers.\n"), 0o644); err != nil {
+		t.Fatalf("write corpus: %v", err)
+	}
+	if err := os.WriteFile(dictionaryPath, []byte(`{"sonder":{"definition":"awareness of other minds","etymology":"from modern English","synonyms":["empathy","awareness"],"antonyms":["insularity"],"examples":["The poem captured sonder."],"translations":["French: conscience"]}}`), 0o644); err != nil {
+		t.Fatalf("write dictionary: %v", err)
+	}
+	if err := os.WriteFile(rhymePath, []byte(`{"sonder":["ponder","wander"]}`), 0o644); err != nil {
+		t.Fatalf("write rhymes: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"sentence\":\"Sonder drifted through the station like a secret constellation.\"}"}}]}`))
+	}))
+	defer server.Close()
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TextADayOpenRouterAPIKey = "summary-key"
+	cfg.TextADayOpenRouterModel = "summary-model"
+	cfg.TextADayOpenRouterBaseURL = server.URL + "/api/v1"
+	cfg.Streams = []model.StreamSpec{{
+		ID:        "word-of-the-day",
+		Name:      "Word of the Day",
+		Kind:      model.StreamKindPublic,
+		Room:      model.RoomSpec{Name: "Word of the Day"},
+		Schedule:  model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
+		Source:    model.SourceSpec{Kind: "vocab_csv", Path: corpusPath, DictionaryPath: dictionaryPath, RhymePath: rhymePath},
+		Selection: model.SelectionSpec{FreshFirst: true, MaxCandidates: 128},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	memory, ok := service.poster.(*poster.MemoryPoster)
+	if !ok {
+		t.Fatalf("expected memory poster, got %T", service.poster)
+	}
+	now := time.Date(2026, 8, 11, 9, 30, 0, 0, time.UTC)
+	if _, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], now); err != nil {
+		t.Fatalf("run stream: %v", err)
+	}
+	if len(memory.Posts) != 1 {
+		t.Fatalf("expected one post, got %d", len(memory.Posts))
+	}
+	posted := strings.Join(memory.Posts[0].Messages, "\n\n")
+	for _, want := range []string{
+		"📅 Tuesday · 11 August 2026",
+		boldWordTitle("sonder"),
+		"✦ 𝗗𝗘𝗙𝗜𝗡𝗜𝗧𝗜𝗢𝗡",
+		"✦ 𝗘𝗫𝗔𝗠𝗣𝗟𝗘 𝗦𝗘𝗡𝗧𝗘𝗡𝗖𝗘\nSonder drifted through the station like a secret constellation.",
+		"✦ 𝗧𝗛𝗘𝗦𝗔𝗨𝗥𝗨𝗦",
+		"✦ 𝗥𝗛𝗬𝗠𝗘𝗦\nponder, wander",
+	} {
+		if !strings.Contains(posted, want) {
+			t.Fatalf("formatted Matrix content missing %q:\n%s", want, posted)
+		}
+	}
+	for _, unwanted := range []string{"**", "━━", `{"definition"`} {
+		if strings.Contains(posted, unwanted) {
+			t.Fatalf("formatted Matrix content retained %q:\n%s", unwanted, posted)
+		}
+	}
+	if strings.HasPrefix(memory.Posts[0].Messages[0], "📅 ") == false {
+		t.Fatalf("daily header was not attached to first message: %#v", memory.Posts[0].Messages)
 	}
 }
 

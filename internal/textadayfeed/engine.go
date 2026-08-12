@@ -714,9 +714,6 @@ func renderMessages(doc Document) []string {
 			continue
 		}
 		message := fmt.Sprintf("%s\n\n%s", sectionHeader(part.label), strings.TrimSpace(part.body))
-		if part.label == "Details" {
-			message = "Text of the day:\n\n" + message
-		}
 		messages = append(messages, message)
 	}
 	return messages

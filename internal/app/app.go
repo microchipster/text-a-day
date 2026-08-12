@@ -401,7 +401,11 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 	if err != nil {
 		return "", err
 	}
-	choice.Messages = withDailyHeader(now, choice.Messages, choice.Title, choice.Body)
+	if s.isQuoteSource(spec) {
+		choice.Messages = withoutDailyHeader(choice.Messages)
+	} else {
+		choice.Messages = withDailyHeader(now, choice.Messages, choice.Title, choice.Body)
+	}
 	post := choice.AsPost(streamID, roomID)
 	if s.isWordSource(spec) {
 		post.Title = boldWordTitle(post.Title)
@@ -539,12 +543,18 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 		} else if changed {
 			choice = boosted
 		}
+		choice.Body = formatWordBody(choice)
+		choice.Title = boldWordTitle(choice.Title)
 	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {
 		return "", err
 	}
-	choice.Messages = withDailyHeader(now, choice.Messages, choice.Title, choice.Body)
+	if s.isQuoteSource(spec) {
+		choice.Messages = withoutDailyHeader(choice.Messages)
+	} else {
+		choice.Messages = withDailyHeader(now, choice.Messages, choice.Title, choice.Body)
+	}
 	post := choice.AsPost(spec.ID, roomID)
 	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
@@ -590,11 +600,20 @@ func (s *Service) postFallback(ctx context.Context, spec model.StreamSpec, choic
 	}
 	choice.Metadata = cloneMetadata(choice.Metadata)
 	choice.Metadata["fallback_warning"] = warning
-	choice.Messages = append([]string{warning}, withDailyHeader(now, choice.Messages, choice.Title, choice.Body)...)
 	if s.isWordSource(spec) {
 		choice.Body = formatWordBody(choice)
 		choice.Title = boldWordTitle(choice.Title)
 	}
+	content := choice.Messages
+	if s.isQuoteSource(spec) {
+		content = withoutDailyHeader(content)
+		if len(content) == 0 {
+			content = []string{choice.Title, choice.Body}
+		}
+	} else {
+		content = withDailyHeader(now, content, choice.Title, choice.Body)
+	}
+	choice.Messages = append([]string{warning}, content...)
 	post := choice.AsPost(spec.ID, roomID)
 	if s.isWordSource(spec) {
 		post.Title = boldWordTitle(post.Title)
@@ -620,11 +639,27 @@ func withDailyHeader(now time.Time, messages []string, title, body string) []str
 	header := fmt.Sprintf("📅 %s · %s", now.Format("Monday"), now.Format("2 January 2006"))
 	if len(messages) == 0 {
 		messages = []string{title, body}
+	} else {
+		messages = append([]string(nil), messages...)
 	}
 	if strings.HasPrefix(messages[0], "📅 ") {
-		return append([]string(nil), messages...)
+		return messages
 	}
-	return append([]string{header}, messages...)
+	messages[0] = header + "\n\n" + messages[0]
+	return messages
+}
+
+func withoutDailyHeader(messages []string) []string {
+	messages = append([]string(nil), messages...)
+	if len(messages) == 0 || !strings.HasPrefix(messages[0], "📅 ") {
+		return messages
+	}
+	if separator := strings.Index(messages[0], "\n\n"); separator >= 0 {
+		messages[0] = messages[0][separator+2:]
+	} else {
+		messages = messages[1:]
+	}
+	return messages
 }
 
 func boldWordTitle(title string) string {

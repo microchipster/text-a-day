@@ -44,7 +44,7 @@ func TestEngineFetchParseAndCache(t *testing.T) {
 	if len(result.Messages) != 5 {
 		t.Fatalf("expected 5 messages, got %d", len(result.Messages))
 	}
-	if !strings.HasPrefix(result.Messages[0], "Text of the day:\n\n") || !strings.Contains(result.Messages[0], "Details") {
+	if !strings.Contains(result.Messages[0], "Details") || strings.HasPrefix(result.Messages[0], "Text of the day:\n\n") {
 		t.Fatalf("unexpected details formatting: %q", result.Messages[0])
 	}
 	if strings.Contains(result.Messages[1], "resume. More\n") {

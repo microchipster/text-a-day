@@ -58,6 +58,23 @@ func TestRequestQuoteDecisionRetriesEmptyContent(t *testing.T) {
 	}
 }
 
+func TestQuoteJudgePromptIncludesCalibrationExamples(t *testing.T) {
+	prompt := quoteJudgePrompt(model.StreamSpec{ID: "quotes"}, model.Candidate{Title: "Example", Body: "A candidate."})
+	for _, want := range []string{
+		"BAD — Brittany Comeaux, Deliverance",
+		"GOOD — Henry Havelock Ellis",
+		"What we call progress is the exchange of one nuisance for another nuisance.",
+		"GOOD — Sunday Adelaja",
+		"Tragically though, it is that same life",
+		"BAD — Stormzy",
+		"Oxford and study political science",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("calibration prompt missing %q: %s", want, prompt)
+		}
+	}
+}
+
 func TestOpenRouterChatCompletionReportsErrorBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
