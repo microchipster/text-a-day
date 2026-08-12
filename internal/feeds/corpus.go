@@ -282,22 +282,42 @@ func loadSQLiteWordRhymes(path string) map[string][]string {
 		return result
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT word, last_two_syllables FROM word_variants WHERE last_two_syllables <> ''`)
-	if err != nil {
-		return result
-	}
-	defer rows.Close()
 	groups := map[string][]string{}
-	for rows.Next() {
-		var word, signature string
-		if rows.Scan(&word, &signature) == nil {
-			word = normalizeWord(word)
-			if word != "" {
-				groups[signature] = appendUnique(groups[signature], word)
+	rows, err := db.Query(`
+		SELECT word, last_syllable, last_two_syllables, last_three_syllables
+		FROM word_variants
+		WHERE has_definition <> 0
+		  AND (last_syllable <> '' OR last_two_syllables <> '' OR last_three_syllables <> '')`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var word, last, lastTwo, lastThree string
+			if rows.Scan(&word, &last, &lastTwo, &lastThree) == nil {
+				addRhymeGroupWords(groups, word, last, lastTwo, lastThree)
+			}
+		}
+	} else {
+		// Keep accepting small databases used by older integrations and tests.
+		rows, err = db.Query(`SELECT word, last_two_syllables FROM word_variants WHERE last_two_syllables <> ''`)
+		if err != nil {
+			return result
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var word, signature string
+			if rows.Scan(&word, &signature) == nil {
+				addRhymeGroupWords(groups, word, signature)
 			}
 		}
 	}
-	for _, words := range groups {
+	groupKeys := make([]string, 0, len(groups))
+	for key := range groups {
+		groupKeys = append(groupKeys, key)
+	}
+	sort.Strings(groupKeys)
+	for _, key := range groupKeys {
+		words := append([]string(nil), groups[key]...)
+		sort.Strings(words)
 		for _, word := range words {
 			for _, other := range words {
 				if other != word && len(result[word]) < 20 {
@@ -307,6 +327,19 @@ func loadSQLiteWordRhymes(path string) map[string][]string {
 		}
 	}
 	return result
+}
+
+func addRhymeGroupWords(groups map[string][]string, word string, signatures ...string) {
+	word = normalizeWord(word)
+	if word == "" {
+		return
+	}
+	for index, signature := range signatures {
+		signature = strings.TrimSpace(signature)
+		if signature != "" {
+			groups[fmt.Sprintf("%d:%s", index, signature)] = appendUnique(groups[fmt.Sprintf("%d:%s", index, signature)], word)
+		}
+	}
 }
 
 func vocabularyWeight(candidate model.Candidate, histogram map[string]float64, bias float64) float64 {

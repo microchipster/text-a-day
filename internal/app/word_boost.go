@@ -249,7 +249,7 @@ func formatWordBody(candidate model.Candidate) string {
 	}
 	thesaurus := formatThesaurus(metadata)
 	if thesaurus == "" {
-		thesaurus = "Synonyms · not listed in local dictionary"
+		thesaurus = "➕ none listed\n➖ none listed"
 	}
 	sections = append(sections, wordSection("Thesaurus", thesaurus))
 	if examples := compactWordList(metadata["examples"], 2, 320); examples != "" && examples != sentence {
@@ -257,7 +257,7 @@ func formatWordBody(candidate model.Candidate) string {
 	}
 	rhymes := compactWordList(metadata["rhymes"], 8, 180)
 	if rhymes == "" {
-		rhymes = "♪ no close matches found"
+		rhymes = "none found"
 	}
 	sections = append(sections, wordSection("Rhymes", rhymes))
 	if translations := compactWordList(metadata["translations"], 4, 240); translations != "" {
@@ -271,18 +271,19 @@ func formatWordBody(candidate model.Candidate) string {
 
 func wordSection(label, value string) string {
 	glyph := map[string]string{
-		"Definition":       "◈",
-		"Etymology":        "⌁",
-		"Example sentence": "✎",
-		"Thesaurus":        "↔",
-		"More examples":    "⋯",
-		"Rhymes":           "♫",
-		"Translations":     "文",
+		"Definition":       "📖",
+		"Meaning":          "📖",
+		"Etymology":        "🧬",
+		"Example sentence": "💬",
+		"Thesaurus":        "🔁",
+		"More examples":    "📝",
+		"Rhymes":           "🎵",
+		"Translations":     "🌐",
 	}[label]
 	if glyph == "" {
 		glyph = "•"
 	}
-	return glyph + " " + label + "\n" + strings.TrimSpace(value)
+	return glyph + "\n" + strings.TrimSpace(value)
 }
 
 func unicodeBold(value string) string {
@@ -314,10 +315,10 @@ func firstWordMetadata(metadata map[string]string, keys ...string) string {
 func formatThesaurus(metadata map[string]string) string {
 	parts := make([]string, 0, 2)
 	if synonyms := compactWordList(metadata["synonyms"], 8, 180); synonyms != "" {
-		parts = append(parts, "Synonyms: "+synonyms)
+		parts = append(parts, "➕ "+synonyms)
 	}
 	if antonyms := compactWordList(metadata["antonyms"], 6, 140); antonyms != "" {
-		parts = append(parts, "Antonyms: "+antonyms)
+		parts = append(parts, "➖ "+antonyms)
 	}
 	return strings.Join(parts, "\n")
 }

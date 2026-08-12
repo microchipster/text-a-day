@@ -482,10 +482,10 @@ func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 	for _, want := range []string{
 		"📅 Tuesday · 11 August 2026",
 		boldWordTitle("sonder"),
-		"◈ Definition\nawareness of other minds",
-		"✎ Example sentence\nSonder drifted through the station like a secret constellation.",
-		"↔ Thesaurus",
-		"♫ Rhymes\nponder, wander",
+		"📖\nawareness of other minds",
+		"💬\nSonder drifted through the station like a secret constellation.",
+		"🔁\n",
+		"🎵\nponder, wander",
 	} {
 		if !strings.Contains(posted, want) {
 			t.Fatalf("formatted Matrix content missing %q:\n%s", want, posted)
@@ -498,6 +498,26 @@ func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 	}
 	if strings.HasPrefix(memory.Posts[0].Messages[0], "📅 ") == false {
 		t.Fatalf("daily header was not attached to first message: %#v", memory.Posts[0].Messages)
+	}
+	record, ok := service.store.LastShown("word-of-the-day")
+	if !ok {
+		t.Fatal("expected raw selection record")
+	}
+	if strings.Contains(record.Body, "📖") || strings.Contains(strings.Join(record.Messages, "\n"), "📅 ") {
+		t.Fatalf("selection record stored rendered content: %+v", record)
+	}
+	if _, err := service.RepeatStream(context.Background(), "word-of-the-day", now.AddDate(0, 0, 1)); err != nil {
+		t.Fatalf("repeat stream: %v", err)
+	}
+	if len(memory.Posts) != 2 {
+		t.Fatalf("expected repeated post, got %d", len(memory.Posts))
+	}
+	repeated := strings.Join(memory.Posts[1].Messages, "\n\n")
+	if !strings.Contains(repeated, "📅 Wednesday · 12 August 2026") || !strings.Contains(repeated, "📖\n") {
+		t.Fatalf("repeat did not render current content: %s", repeated)
+	}
+	if strings.Contains(repeated, "No fresh content was available") {
+		t.Fatalf("repeat replayed fallback warning: %s", repeated)
 	}
 }
 
@@ -518,12 +538,12 @@ func TestFormatWordBodyRendersRichDictionaryEntry(t *testing.T) {
 		},
 	})
 	for _, want := range []string{
-		"◈ Definition\nto improve something harmful or unsatisfactory",
-		"⌁ Etymology\nfrom Latin melior, better",
-		"✎ Example sentence\nGood habits can ameliorate a rough day.",
-		"↔ Thesaurus\nSynonyms: improve, enhance, better\nAntonyms: worsen, impair",
-		"♫ Rhymes\ncelebrate, create, elevate, relate, nominate, ornate, imitate, vibrate",
-		"文 Translations\nFrench: ameliorer",
+		"📖\nto improve something harmful or unsatisfactory",
+		"🧬\nfrom Latin melior, better",
+		"💬\nGood habits can ameliorate a rough day.",
+		"🔁\n➕ improve, enhance, better\n➖ worsen, impair",
+		"🎵\ncelebrate, create, elevate, relate, nominate, ornate, imitate, vibrate",
+		"🌐\nFrench: ameliorer",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("rich word body missing %q:\n%s", want, body)
@@ -541,12 +561,31 @@ func TestFormatWordBodyShowsMissingThesaurusAndRhymes(t *testing.T) {
 		Metadata: map[string]string{"meaning": "a gap or missing part"},
 	})
 	for _, want := range []string{
-		"↔ Thesaurus\nSynonyms · not listed in local dictionary",
-		"♫ Rhymes\n♪ no close matches found",
+		"🔁\n➕ none listed\n➖ none listed",
+		"🎵\nnone found",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing fallback section %q:\n%s", want, body)
 		}
+	}
+}
+
+func TestCandidateFromRecordRebuildsLegacyWordContent(t *testing.T) {
+	candidate := candidateFromRecord(model.StreamSpec{Source: model.SourceSpec{Kind: "vocab_csv"}}, model.SelectionRecord{
+		Title:    "🔤 𝗮𝗺𝗲𝗹𝗶𝗼𝗿𝗮𝘁𝗲",
+		Body:     "📖\nold rendered definition",
+		Messages: []string{"No fresh content was available", "📅 Wednesday · 12 August 2026\n\nold rendered content"},
+		Metadata: map[string]string{
+			"word":     "ameliorate",
+			"meaning":  "to make better",
+			"sentence": "The policy ameliorated the burden.",
+		},
+	})
+	if candidate.Title != "ameliorate" || candidate.Body != "to make better\n\nThe policy ameliorated the burden." {
+		t.Fatalf("legacy record was not restored to raw content: %+v", candidate)
+	}
+	if len(candidate.Messages) != 0 || candidate.Metadata["fallback_warning"] != "" {
+		t.Fatalf("legacy rendered messages survived replay restoration: %+v", candidate)
 	}
 }
 

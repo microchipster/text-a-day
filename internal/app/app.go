@@ -327,15 +327,9 @@ func (s *Service) RepeatStream(ctx context.Context, streamID string, now time.Ti
 	if err != nil {
 		return "", err
 	}
-	messages := append([]string(nil), rec.Messages...)
-	if len(messages) == 0 {
-		messages = []string{rec.Title, rec.Body}
-	}
-	title := rec.Title
-	if s.isWordSource(spec) {
-		title = boldWordTitle(title)
-	}
-	if err := s.poster.Post(ctx, model.Post{StreamID: streamID, RoomID: roomID, ItemID: rec.ItemID, Title: title, Body: rec.Body, Messages: messages, Metadata: cloneMetadata(rec.Metadata)}); err != nil {
+	choice := candidateFromRecord(spec, rec)
+	post := renderCandidate(spec, choice, now).AsPost(streamID, roomID)
+	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("repeated %s to %s (%s)", streamID, roomID, rec.ItemID), nil
@@ -394,33 +388,25 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 		if boosted, changed, boostErr := s.boostWordCandidate(ctx, spec, choice); boostErr == nil && changed {
 			choice = boosted
 		}
-		choice.Body = formatWordBody(choice)
-		choice.Title = boldWordTitle(choice.Title)
 	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {
 		return "", err
 	}
-	if s.isQuoteSource(spec) {
-		choice.Messages = withoutDailyHeader(choice.Messages)
-	} else {
-		choice.Messages = withDailyHeader(now, choice.Messages, choice.Title, choice.Body)
-	}
-	post := choice.AsPost(streamID, roomID)
-	if s.isWordSource(spec) {
-		post.Title = boldWordTitle(post.Title)
-	}
+	rendered := renderCandidate(spec, choice, now)
+	post := rendered.AsPost(streamID, roomID)
 	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
 	}
-	if err := s.store.RecordSelection(model.SelectionRecord{StreamID: streamID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Body: choice.Body, Messages: append([]string(nil), choice.Messages...), Status: "shown", Reason: "manual next: " + decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}); err != nil {
+	raw := rawCandidate(spec, choice)
+	if err := s.store.RecordSelection(model.SelectionRecord{StreamID: streamID, RoomID: roomID, SourceID: raw.SourceID, ItemID: raw.ItemID, ContentFingerprint: raw.Fingerprint(), Title: raw.Title, Body: raw.Body, Messages: append([]string(nil), raw.Messages...), Status: "shown", Reason: "manual next: " + decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: raw.Weight, Metadata: raw.Metadata}); err != nil {
 		return "", err
 	}
-	state.LastRunAt, state.LastItemID, state.RoomID, state.SpaceID, state.Progress = now.UTC(), choice.ItemID, roomID, spec.Room.SpaceID, nextState.Progress
+	state.LastRunAt, state.LastItemID, state.RoomID, state.SpaceID, state.Progress = now.UTC(), raw.ItemID, roomID, spec.Room.SpaceID, nextState.Progress
 	if err := s.store.UpdateStreamState(state); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("posted %s to %s (%s)", streamID, roomID, choice.ItemID), nil
+	return fmt.Sprintf("posted %s to %s (%s)", streamID, roomID, raw.ItemID), nil
 }
 
 func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.Time) (PreviewResult, error) {
@@ -460,8 +446,6 @@ func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.T
 		} else if changed {
 			choice = boosted
 		}
-		choice.Body = formatWordBody(choice)
-		choice.Title = boldWordTitle(choice.Title)
 	}
 	return PreviewResult{Spec: spec, Candidate: choice, Decision: decision}, nil
 }
@@ -481,7 +465,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	}
 	candidates, nextState, err := src.Candidates(ctx, state)
 	if err != nil {
-		choice, warning, ok := s.fallbackCandidate(spec.ID, fmt.Errorf("source failed: %w", err))
+		choice, warning, ok := s.fallbackCandidate(spec, fmt.Errorf("source failed: %w", err))
 		if !ok {
 			return "", err
 		}
@@ -520,7 +504,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 			s.logger.Printf("quote judge rejected %s: %s", choice.ItemID, reason)
 		}
 		if !selected {
-			choice, warning, ok := s.fallbackCandidate(spec.ID, fmt.Errorf("all quote candidates were rejected by AI"))
+			choice, warning, ok := s.fallbackCandidate(spec, fmt.Errorf("all quote candidates were rejected by AI"))
 			if !ok {
 				return "", fmt.Errorf("all quote candidates were rejected by AI")
 			}
@@ -543,28 +527,23 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 		} else if changed {
 			choice = boosted
 		}
-		choice.Body = formatWordBody(choice)
-		choice.Title = boldWordTitle(choice.Title)
 	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {
 		return "", err
 	}
-	if s.isQuoteSource(spec) {
-		choice.Messages = withoutDailyHeader(choice.Messages)
-	} else {
-		choice.Messages = withDailyHeader(now, choice.Messages, choice.Title, choice.Body)
-	}
-	post := choice.AsPost(spec.ID, roomID)
+	rendered := renderCandidate(spec, choice, now)
+	post := rendered.AsPost(spec.ID, roomID)
 	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
 	}
-	rec := model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Body: choice.Body, Messages: append([]string(nil), choice.Messages...), Status: "shown", Reason: decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}
+	raw := rawCandidate(spec, choice)
+	rec := model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: raw.SourceID, ItemID: raw.ItemID, ContentFingerprint: raw.Fingerprint(), Title: raw.Title, Body: raw.Body, Messages: append([]string(nil), raw.Messages...), Status: "shown", Reason: decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: raw.Weight, Metadata: raw.Metadata}
 	if err := s.store.RecordSelection(rec); err != nil {
 		return "", err
 	}
 	state.LastRunAt = now.UTC()
-	state.LastItemID = choice.ItemID
+	state.LastItemID = raw.ItemID
 	state.RoomID = roomID
 	state.SpaceID = spec.Room.SpaceID
 	state.Progress = nextState.Progress
@@ -582,12 +561,12 @@ func (s *Service) fallbackFromCandidates(now time.Time, spec model.StreamSpec, c
 	return choice, fmt.Sprintf("No fresh content was available: %v. Reusing an older item.", cause), true
 }
 
-func (s *Service) fallbackCandidate(streamID string, cause error) (model.Candidate, string, bool) {
-	rec, ok := s.store.LastShown(streamID)
+func (s *Service) fallbackCandidate(spec model.StreamSpec, cause error) (model.Candidate, string, bool) {
+	rec, ok := s.store.LastShown(spec.ID)
 	if !ok || rec.ItemID == "" {
 		return model.Candidate{}, "", false
 	}
-	return model.Candidate{StreamID: streamID, SourceID: rec.SourceID, ItemID: rec.ItemID, Title: rec.Title, Body: rec.Body, Messages: append([]string(nil), rec.Messages...), Metadata: rec.Metadata, Weight: rec.Weight}, fmt.Sprintf("The source could not be refreshed: %v. Reusing the most recent item.", cause), true
+	return candidateFromRecord(spec, rec), fmt.Sprintf("The source could not be refreshed: %v. Reusing the most recent item.", cause), true
 }
 
 func (s *Service) postFallback(ctx context.Context, spec model.StreamSpec, choice model.Candidate, warning string, now time.Time) (string, error) {
@@ -598,33 +577,81 @@ func (s *Service) postFallback(ctx context.Context, spec model.StreamSpec, choic
 	if err != nil {
 		return "", err
 	}
-	choice.Metadata = cloneMetadata(choice.Metadata)
-	choice.Metadata["fallback_warning"] = warning
-	if s.isWordSource(spec) {
-		choice.Body = formatWordBody(choice)
-		choice.Title = boldWordTitle(choice.Title)
-	}
-	content := choice.Messages
-	if s.isQuoteSource(spec) {
-		content = withoutDailyHeader(content)
-		if len(content) == 0 {
-			content = []string{choice.Title, choice.Body}
-		}
-	} else {
-		content = withDailyHeader(now, content, choice.Title, choice.Body)
-	}
-	choice.Messages = append([]string{warning}, content...)
-	post := choice.AsPost(spec.ID, roomID)
-	if s.isWordSource(spec) {
-		post.Title = boldWordTitle(post.Title)
-	}
+	raw := rawCandidate(spec, choice)
+	rendered := renderCandidate(spec, raw, now)
+	rendered.Messages = append([]string{warning}, rendered.Messages...)
+	rendered.Metadata = cloneMetadata(rendered.Metadata)
+	rendered.Metadata["fallback_warning"] = warning
+	post := rendered.AsPost(spec.ID, roomID)
 	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
 	}
-	if err := s.store.RecordSelection(model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Body: choice.Body, Messages: append([]string(nil), choice.Messages...), Status: "shown", Reason: "fallback: " + warning, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}); err != nil {
+	if err := s.store.RecordSelection(model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: raw.SourceID, ItemID: raw.ItemID, ContentFingerprint: raw.Fingerprint(), Title: raw.Title, Body: raw.Body, Messages: append([]string(nil), raw.Messages...), Status: "shown", Reason: "fallback: " + warning, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: raw.Weight, Metadata: raw.Metadata}); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("posted %s to %s (%s) with fallback warning", spec.ID, roomID, choice.ItemID), nil
+	return fmt.Sprintf("posted %s to %s (%s) with fallback warning", spec.ID, roomID, raw.ItemID), nil
+}
+
+func candidateFromRecord(spec model.StreamSpec, rec model.SelectionRecord) model.Candidate {
+	candidate := model.Candidate{StreamID: rec.StreamID, SourceID: rec.SourceID, ItemID: rec.ItemID, Title: rec.Title, Body: rec.Body, Messages: append([]string(nil), rec.Messages...), Weight: rec.Weight, Metadata: cloneMetadata(rec.Metadata)}
+	if isWordKind(spec.Source.Kind) {
+		if word := strings.TrimSpace(candidate.Metadata["word"]); word != "" {
+			candidate.Title = word
+		}
+		meaning := firstWordMetadata(candidate.Metadata, "meaning", "definition")
+		sentence := strings.TrimSpace(candidate.Metadata["sentence"])
+		if meaning != "" || sentence != "" {
+			parts := make([]string, 0, 2)
+			if meaning != "" {
+				parts = append(parts, meaning)
+			}
+			if sentence != "" {
+				parts = append(parts, sentence)
+			}
+			candidate.Body = strings.Join(parts, "\n\n")
+		}
+		candidate.Messages = nil
+		delete(candidate.Metadata, "fallback_warning")
+	}
+	return candidate
+}
+
+func rawCandidate(spec model.StreamSpec, candidate model.Candidate) model.Candidate {
+	raw := candidate
+	raw.Messages = append([]string(nil), candidate.Messages...)
+	raw.Metadata = cloneMetadata(candidate.Metadata)
+	if isQuoteKind(spec.Source.Kind) {
+		raw.Messages = withoutDailyHeader(raw.Messages)
+	}
+	return raw
+}
+
+func renderCandidate(spec model.StreamSpec, candidate model.Candidate, now time.Time) model.Candidate {
+	rendered := candidate
+	rendered.Metadata = cloneMetadata(candidate.Metadata)
+	if isWordKind(spec.Source.Kind) {
+		rendered.Body = formatWordBody(rendered)
+		rendered.Title = boldWordTitle(rendered.Title)
+	}
+	if isQuoteKind(spec.Source.Kind) {
+		rendered.Messages = withoutDailyHeader(rendered.Messages)
+		if len(rendered.Messages) == 0 {
+			rendered.Messages = []string{rendered.Title, rendered.Body}
+		}
+	} else {
+		rendered.Messages = withDailyHeader(now, rendered.Messages, rendered.Title, rendered.Body)
+	}
+	return rendered
+}
+
+func isWordKind(kind string) bool {
+	kind = normalizeKind(kind)
+	return kind == "vocab_csv" || kind == "vocab"
+}
+
+func isQuoteKind(kind string) bool {
+	kind = normalizeKind(kind)
+	return kind == "quote_csv" || kind == "quote" || kind == "quote_text"
 }
 
 func cloneMetadata(in map[string]string) map[string]string {
@@ -1216,7 +1243,7 @@ func (s *Service) previewTextADay(ctx context.Context, spec model.StreamSpec, no
 func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now time.Time) (string, error) {
 	result, err := s.textADay.Inspect(ctx, now)
 	if err != nil {
-		choice, warning, ok := s.fallbackCandidate(spec.ID, fmt.Errorf("text-a-day fetch failed: %w", err))
+		choice, warning, ok := s.fallbackCandidate(spec, fmt.Errorf("text-a-day fetch failed: %w", err))
 		if !ok {
 			return "", err
 		}
