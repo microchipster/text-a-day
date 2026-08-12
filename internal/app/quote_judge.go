@@ -114,12 +114,26 @@ func (s *Service) quoteJudgeHealthCheck(ctx context.Context) error {
 		}},
 		MaxTokens: 1,
 	}
+	key := requestCacheKey("quote-health", apiKey, baseURL, models[0], "Reply with OK.")
+	if cached, ok, backoff := s.cachedRequest(key, cacheNow()); ok {
+		var response openRouterChatCompletionResponse
+		if err := json.Unmarshal([]byte(cached), &response); err == nil && len(response.Choices) > 0 {
+			return nil
+		}
+	} else if backoff {
+		return fmt.Errorf("OpenRouter quote judge health check is in failure backoff for model %q", models[0])
+	}
 	var response openRouterChatCompletionResponse
 	if err := s.openRouterChatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
+		_ = s.cacheRequestFailure(key, cacheNow())
 		return fmt.Errorf("OpenRouter quote judge health check failed for model %q: %w", models[0], err)
 	}
 	if len(response.Choices) == 0 {
+		_ = s.cacheRequestFailure(key, cacheNow())
 		return fmt.Errorf("OpenRouter quote judge health check returned no choices for model %q", models[0])
+	}
+	if data, err := json.Marshal(response); err == nil {
+		_ = s.cacheRequestSuccess(key, string(data))
 	}
 	return nil
 }

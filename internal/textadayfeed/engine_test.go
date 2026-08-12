@@ -219,7 +219,7 @@ func TestEngineUsesUnavailableSummaryWhenOpenRouterFails(t *testing.T) {
 	if _, err := engine.Inspect(context.Background(), day); err != nil {
 		t.Fatalf("second inspect: %v", err)
 	}
-	if completionCalls != openRouterMaxAttempts*2 {
-		t.Fatalf("expected retry after unavailable summary, got %d completion calls", completionCalls)
+	if completionCalls != openRouterMaxAttempts {
+		t.Fatalf("expected failed request to enter backoff, got %d completion calls", completionCalls)
 	}
 }

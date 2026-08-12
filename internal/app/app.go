@@ -331,7 +331,11 @@ func (s *Service) RepeatStream(ctx context.Context, streamID string, now time.Ti
 	if len(messages) == 0 {
 		messages = []string{rec.Title, rec.Body}
 	}
-	if err := s.poster.Post(ctx, model.Post{StreamID: streamID, RoomID: roomID, ItemID: rec.ItemID, Title: rec.Title, Body: rec.Body, Messages: messages, Metadata: cloneMetadata(rec.Metadata)}); err != nil {
+	title := rec.Title
+	if s.isWordSource(spec) {
+		title = boldWordTitle(title)
+	}
+	if err := s.poster.Post(ctx, model.Post{StreamID: streamID, RoomID: roomID, ItemID: rec.ItemID, Title: title, Body: rec.Body, Messages: messages, Metadata: cloneMetadata(rec.Metadata)}); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("repeated %s to %s (%s)", streamID, roomID, rec.ItemID), nil
@@ -397,7 +401,11 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 		return "", err
 	}
 	choice.Messages = withDailyHeader(now, choice.Messages, choice.Title, choice.Body)
-	if err := s.poster.Post(ctx, choice.AsPost(streamID, roomID)); err != nil {
+	post := choice.AsPost(streamID, roomID)
+	if s.isWordSource(spec) {
+		post.Title = boldWordTitle(post.Title)
+	}
+	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
 	}
 	if err := s.store.RecordSelection(model.SelectionRecord{StreamID: streamID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Body: choice.Body, Messages: append([]string(nil), choice.Messages...), Status: "shown", Reason: "manual next: " + decision.Reason, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}); err != nil {
@@ -584,7 +592,11 @@ func (s *Service) postFallback(ctx context.Context, spec model.StreamSpec, choic
 	if s.isWordSource(spec) {
 		choice.Body = formatWordBody(choice)
 	}
-	if err := s.poster.Post(ctx, choice.AsPost(spec.ID, roomID)); err != nil {
+	post := choice.AsPost(spec.ID, roomID)
+	if s.isWordSource(spec) {
+		post.Title = boldWordTitle(post.Title)
+	}
+	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
 	}
 	if err := s.store.RecordSelection(model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: choice.SourceID, ItemID: choice.ItemID, ContentFingerprint: choice.Fingerprint(), Title: choice.Title, Body: choice.Body, Messages: append([]string(nil), choice.Messages...), Status: "shown", Reason: "fallback: " + warning, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: choice.Weight, Metadata: choice.Metadata}); err != nil {
@@ -610,6 +622,14 @@ func withDailyHeader(now time.Time, messages []string, title, body string) []str
 		return append([]string(nil), messages...)
 	}
 	return append([]string{header}, messages...)
+}
+
+func boldWordTitle(title string) string {
+	title = strings.TrimSpace(title)
+	if title == "" || strings.HasPrefix(title, "**") {
+		return title
+	}
+	return "**🔤 " + title + "**"
 }
 
 func attributableQuotes(candidates []model.Candidate) []model.Candidate {

@@ -103,11 +103,6 @@ func main() {
 			}
 			fmt.Println("OpenRouter health check: ok")
 			return
-		case "list":
-			if err := runStreams(ctx, logger, previewConfigPath(configPath)); err != nil {
-				logger.Fatalf("list: %v", err)
-			}
-			return
 		case "help":
 			if len(args) > 1 {
 				printHelp(os.Stdout, commandHelp(args[1]))

@@ -10,7 +10,7 @@ import (
 	"textaday/internal/config"
 )
 
-func TestCLIStreamsAndListWorkWithoutMatrixTag(t *testing.T) {
+func TestCLIStreamsWorksWithoutMatrixTag(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join("..", ".."))
 	configPath := filepath.Join(t.TempDir(), "textaday.json")
 	cfg := config.Default()
@@ -24,7 +24,7 @@ func TestCLIStreamsAndListWorkWithoutMatrixTag(t *testing.T) {
 		t.Fatalf("save config: %v", err)
 	}
 
-	for _, args := range [][]string{{"run", "./cmd/textaday", "-c", configPath, "streams"}, {"run", "./cmd/textaday", "-c", configPath, "list"}} {
+	for _, args := range [][]string{{"run", "./cmd/textaday", "-c", configPath, "streams"}} {
 		cmd := exec.Command("go", args...)
 		cmd.Dir = repoRoot
 		cmd.Env = append(os.Environ(), "GOFLAGS=")

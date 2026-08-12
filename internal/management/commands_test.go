@@ -116,7 +116,7 @@ func TestHandleUsesFirstCommandPart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handle baseline: %v", err)
 	}
-	for _, input := range []string{"help extra text", "HELP"} {
+	for _, input := range []string{"HELP"} {
 		got, err := h.Handle(context.Background(), input, time.Now())
 		if err != nil {
 			t.Fatalf("handle %q: %v", input, err)
@@ -124,6 +124,17 @@ func TestHandleUsesFirstCommandPart(t *testing.T) {
 		if got != want {
 			t.Fatalf("help output for %q differs: got %q want %q", input, got, want)
 		}
+	}
+}
+
+func TestHandleReportsExtraArguments(t *testing.T) {
+	h := New(fakeControlPlane{})
+	output, err := h.Handle(context.Background(), "help extra", time.Now())
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if output != "usage: help" {
+		t.Fatalf("unexpected output: %q", output)
 	}
 }
 
@@ -138,18 +149,33 @@ func TestHandleInvite(t *testing.T) {
 	}
 }
 
-func TestHandleAgain(t *testing.T) {
-	runIDs := []string{}
-	h := New(fakeControlPlane{streams: []model.StreamSpec{{ID: "quote-of-the-day"}}, runIDs: &runIDs})
+func TestHandleRejectsRemovedCommandAlias(t *testing.T) {
+	h := New(fakeControlPlane{})
 	output, err := h.Handle(context.Background(), "again quote-of-the-day", time.Now())
 	if err != nil {
 		t.Fatalf("handle: %v", err)
 	}
-	if output != "ran" {
+	if output != `unknown command "again"; send help for available commands` {
 		t.Fatalf("unexpected output: %q", output)
 	}
-	if len(runIDs) != 1 || runIDs[0] != "quote-of-the-day" {
-		t.Fatalf("expected one run for pointed stream, got %v", runIDs)
+}
+
+func TestHandleReportsMalformedCommand(t *testing.T) {
+	h := New(fakeControlPlane{})
+	output, err := h.Handle(context.Background(), "next", time.Now())
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if output != "usage: next <stream-id>" {
+		t.Fatalf("unexpected output: %q", output)
+	}
+
+	output, err = h.Handle(context.Background(), "not-a-command", time.Now())
+	if err != nil {
+		t.Fatalf("handle unknown: %v", err)
+	}
+	if output != `unknown command "not-a-command"; send help for available commands` {
+		t.Fatalf("unexpected unknown output: %q", output)
 	}
 }
 

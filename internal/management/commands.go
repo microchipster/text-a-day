@@ -46,35 +46,42 @@ func (h *Handler) Handle(ctx context.Context, input string, now time.Time) (stri
 	}
 	switch strings.ToLower(fields[0]) {
 	case "help":
+		if len(fields) != 1 {
+			return "usage: help", nil
+		}
 		return h.help(), nil
 	case "status":
+		if len(fields) != 1 {
+			return "usage: status", nil
+		}
 		return h.status(), nil
 	case "streams":
+		if len(fields) != 1 {
+			return "usage: streams", nil
+		}
 		return h.streams(), nil
 	case "run":
-		if len(fields) < 2 {
+		if len(fields) != 2 {
 			return "usage: run <stream-id>", nil
 		}
 		return h.cp.RunStream(ctx, fields[1], now)
-	case "again":
-		if len(fields) < 2 {
-			return "usage: again <stream-id>", nil
-		}
-		return h.cp.RunStream(ctx, fields[1], now)
 	case "repeat":
-		if len(fields) < 2 {
+		if len(fields) != 2 {
 			return "usage: repeat <stream-id>", nil
 		}
 		return h.cp.RepeatStream(ctx, fields[1], now)
 	case "next":
-		if len(fields) < 2 {
+		if len(fields) != 2 {
 			return "usage: next <stream-id>", nil
 		}
 		return h.cp.NextStream(ctx, fields[1], now)
 	case "schedule":
+		if len(fields) < 3 || len(fields) > 4 {
+			return "usage: schedule <stream-id> <HH:MM> [timezone]", nil
+		}
 		return h.schedule(ctx, fields[1:], now)
 	case "history":
-		if len(fields) < 2 {
+		if len(fields) < 2 || len(fields) > 3 {
 			return "usage: history <stream-id> [limit]", nil
 		}
 		limit := 10
@@ -99,7 +106,7 @@ func (h *Handler) Handle(ctx context.Context, input string, now time.Time) (stri
 		}
 		return "feedback recorded", nil
 	case "feedbacks":
-		if len(fields) < 2 {
+		if len(fields) < 2 || len(fields) > 3 {
 			return "usage: feedbacks <stream-id> [limit]", nil
 		}
 		limit := 10
@@ -118,19 +125,22 @@ func (h *Handler) Handle(ctx context.Context, input string, now time.Time) (stri
 	case "join":
 		return h.join(ctx, fields[1:])
 	case "deploy":
-		if len(fields) < 2 {
+		if len(fields) != 2 {
 			return "usage: deploy <stream-id>", nil
 		}
 		return h.deploy(ctx, fields[1], now)
 	case "undeploy":
-		if len(fields) < 2 {
+		if len(fields) != 2 {
 			return "usage: undeploy <stream-id>", nil
 		}
 		return h.undeploy(ctx, fields[1], now)
 	case "uninstall":
+		if len(fields) != 1 {
+			return "usage: uninstall", nil
+		}
 		return h.uninstall(ctx, now)
 	default:
-		return "unknown command; use help", nil
+		return fmt.Sprintf("unknown command %q; send help for available commands", fields[0]), nil
 	}
 }
 
@@ -142,7 +152,6 @@ func (h *Handler) help() string {
 		"run <stream-id> - run a single stream immediately",
 		"repeat <stream-id> - repost exact latest item",
 		"next <stream-id> - advance to another item",
-		"again <stream-id> - legacy alias for run",
 		"schedule <stream-id> <HH:MM> [timezone] - update a stream schedule",
 		"history <stream-id> [limit] - show recent selections",
 		"feedback <stream-id> <item-id> <score> <note...> - record feedback",

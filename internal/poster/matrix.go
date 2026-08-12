@@ -1280,7 +1280,7 @@ func (p *MatrixPoster) sendCommandReply(ctx context.Context, roomID id.RoomID, o
 	}
 	output = strings.TrimSpace(output)
 	if output == "" {
-		return
+		output = "command returned no response; send help for available commands"
 	}
 	if _, err := p.client.SendText(ctx, roomID, output); err != nil {
 		p.logger.Printf("matrix command reply failed: %v", err)

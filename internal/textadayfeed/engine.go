@@ -3,6 +3,7 @@ package textadayfeed
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -141,6 +142,14 @@ func New(cacheDir, baseURL string, opts Options, client *http.Client, logger *lo
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec(`create table if not exists llm_cache (
+		request_key text primary key,
+		response text not null,
+		created_at text not null
+	)`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Engine{cacheDir: cacheDir, db: db, client: client, baseURL: baseURL, logger: logger, openRouterAPIKey: strings.TrimSpace(opts.OpenRouterAPIKey), openRouterModel: strings.TrimSpace(opts.OpenRouterModel), openRouterBaseURL: strings.TrimRight(strings.TrimSpace(opts.OpenRouterBaseURL), "/")}, nil
 }
 
@@ -229,6 +238,14 @@ func (e *Engine) Refresh(ctx context.Context, day time.Time) (Document, error) {
 		return Document{}, err
 	}
 	fetchURL := e.sourceURLFor(day)
+	if row, lookupErr := e.lookup(ctx, key); lookupErr == nil && row.SourceURL == fetchURL && row.HTML != "" && fileHasResume(row.HTML) {
+		if doc, decodeErr := decodeDocument(row.DocJSON); decodeErr == nil {
+			if finalizeErr := e.finalizeDocument(ctx, &doc); finalizeErr != nil {
+				return Document{}, finalizeErr
+			}
+			return doc, nil
+		}
+	}
 	blocked, err := e.webRequestBlocked(ctx, fetchURL)
 	if err != nil {
 		return Document{}, err
@@ -303,6 +320,12 @@ func (e *Engine) CachedDays(ctx context.Context) ([]CacheRecord, error) {
 
 func (e *Engine) Clear(ctx context.Context) error {
 	if _, err := e.db.ExecContext(ctx, `delete from cache`); err != nil {
+		return err
+	}
+	if _, err := e.db.ExecContext(ctx, `delete from llm_cache`); err != nil {
+		return err
+	}
+	if _, err := e.db.ExecContext(ctx, `delete from request_failures`); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(e.cacheDir)
@@ -580,6 +603,22 @@ func (e *Engine) openRouterRequest(ctx context.Context, payload any, out any) (*
 	if err != nil {
 		return nil, err
 	}
+	requestHash := sha256.Sum256(append([]byte(e.openRouterBaseURL+"\x00"+e.openRouterAPIKey+"\x00"), body...))
+	requestKey := fmt.Sprintf("llm:%x", requestHash[:])
+	if blocked, blockErr := e.webRequestBlocked(ctx, requestKey); blockErr != nil {
+		return nil, blockErr
+	} else if blocked {
+		return nil, errors.New("OpenRouter request is in failure backoff")
+	}
+	var cachedResponse string
+	if cacheErr := e.db.QueryRowContext(ctx, `select response from llm_cache where request_key = ?`, requestKey).Scan(&cachedResponse); cacheErr == nil {
+		if err := json.Unmarshal([]byte(cachedResponse), out); err != nil {
+			return nil, fmt.Errorf("decode cached OpenRouter response: %w", err)
+		}
+		return nil, nil
+	} else if !errors.Is(cacheErr, sql.ErrNoRows) {
+		return nil, cacheErr
+	}
 	var lastErr error
 	for attempt := 1; attempt <= openRouterMaxAttempts; attempt++ {
 		if attempt > 1 {
@@ -609,17 +648,28 @@ func (e *Engine) openRouterRequest(ctx context.Context, payload any, out any) (*
 				lastErr = fmt.Errorf("%w (reading error body: %v)", lastErr, readErr)
 			}
 			if !retryableOpenRouterStatus(status) {
+				_ = e.recordWebFailure(ctx, requestKey)
 				return nil, lastErr
 			}
 			continue
 		}
-		decodeErr := json.NewDecoder(resp.Body).Decode(out)
+		responseBody, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if decodeErr == nil {
-			return resp, nil
+		if readErr == nil {
+			decodeErr := json.Unmarshal(responseBody, out)
+			if decodeErr == nil {
+				if _, cacheErr := e.db.ExecContext(ctx, `insert into llm_cache(request_key, response, created_at) values(?, ?, ?) on conflict(request_key) do nothing`, requestKey, string(responseBody), time.Now().UTC().Format(time.RFC3339Nano)); cacheErr != nil {
+					return nil, cacheErr
+				}
+				_ = e.clearWebFailure(ctx, requestKey)
+				return resp, nil
+			}
+			lastErr = fmt.Errorf("decode openrouter response: %w", decodeErr)
+		} else {
+			lastErr = fmt.Errorf("read openrouter response: %w", readErr)
 		}
-		lastErr = fmt.Errorf("decode openrouter response: %w", decodeErr)
 	}
+	_ = e.recordWebFailure(ctx, requestKey)
 	return nil, lastErr
 }
 

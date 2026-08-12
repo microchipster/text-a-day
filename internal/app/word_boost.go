@@ -67,6 +67,7 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 		return "", err
 	}
 	if len(response.Choices) == 0 {
+		_ = s.cacheRequestFailure(key, cacheNow())
 		return "", errors.New("openrouter response did not include choices")
 	}
 	sentence, err := decodeWordSentence(response.Choices[0].Message.Content)
@@ -182,9 +183,9 @@ func formatWordBody(candidate model.Candidate) string {
 		sections = append(sections, wordSection("Translations", translations))
 	}
 	if len(sections) == 0 {
-		return fmt.Sprintf("**🔤 %s**\n\n%s", strings.TrimSpace(candidate.Title), strings.TrimSpace(candidate.Body))
+		return strings.TrimSpace(candidate.Body)
 	}
-	return fmt.Sprintf("**🔤 %s**\n\n%s", strings.TrimSpace(candidate.Title), strings.Join(sections, "\n\n"))
+	return strings.Join(sections, "\n\n")
 }
 
 func wordSection(label, value string) string {

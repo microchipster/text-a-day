@@ -14,7 +14,6 @@ var rootCommands = []struct {
 }{
 	{name: "help", summary: "show command help"},
 	{name: "completion", summary: "print a shell completion script"},
-	{name: "list", summary: "alias for streams"},
 	{name: "next", summary: "preview the next item for a stream"},
 	{name: "streams", summary: "list configured streams"},
 	{name: "health", summary: "check configured OpenRouter services"},
@@ -29,7 +28,6 @@ func rootHelp() string {
 		"  textaday [flags]",
 		"  textaday help [command]",
 		"  textaday completion <bash|zsh>",
-		"  textaday list",
 		"  textaday next [--json] [stream-id]",
 		"  textaday streams",
 		"  textaday health",
@@ -54,7 +52,6 @@ func rootHelp() string {
 		"Examples:",
 		"  textaday help next",
 		"  textaday completion bash > /etc/bash_completion.d/textaday",
-		"  textaday list",
 		"  textaday next text-a-day",
 		"  textaday text-a-day inspect 2026-07-07",
 	)
@@ -82,7 +79,6 @@ func streamsHelp() string {
 		"",
 		"Usage:",
 		"  textaday streams",
-		"  textaday list",
 	}, "\n")
 }
 
@@ -132,13 +128,10 @@ func bashCompletionScript() string {
 		"  _init_completion || return",
 		"  case \"${COMP_WORDS[1]}\" in",
 		"    help)",
-		"      COMPREPLY=( $(compgen -W \"help completion list next streams text-a-day\" -- \"$cur\") )",
+		"      COMPREPLY=( $(compgen -W \"help completion next streams text-a-day\" -- \"$cur\") )",
 		"      ;;",
 		"    completion)",
 		"      COMPREPLY=( $(compgen -W \"bash zsh\" -- \"$cur\") )",
-		"      ;;",
-		"    list)",
-		"      COMPREPLY=( $(compgen -W \"help next streams text-a-day\" -- \"$cur\") )",
 		"      ;;",
 		"    next)",
 		"      COMPREPLY=( $(compgen -W \"--json help text-a-day\" -- \"$cur\") )",
@@ -147,7 +140,7 @@ func bashCompletionScript() string {
 		"      COMPREPLY=( $(compgen -W \"inspect render fetch cache clear-cache help\" -- \"$cur\") )",
 		"      ;;",
 		"    *)",
-		"      COMPREPLY=( $(compgen -W \"help completion list next streams text-a-day\" -- \"$cur\") )",
+		"      COMPREPLY=( $(compgen -W \"help completion next streams text-a-day\" -- \"$cur\") )",
 		"      ;;",
 		"  esac",
 		"}",
@@ -164,13 +157,10 @@ func zshCompletionScript() string {
 		"  _init_completion || return",
 		"  case \"${COMP_WORDS[1]}\" in",
 		"    help)",
-		"      COMPREPLY=( $(compgen -W \"help completion list next streams text-a-day\" -- \"$cur\") )",
+		"      COMPREPLY=( $(compgen -W \"help completion next streams text-a-day\" -- \"$cur\") )",
 		"      ;;",
 		"    completion)",
 		"      COMPREPLY=( $(compgen -W \"bash zsh\" -- \"$cur\") )",
-		"      ;;",
-		"    list)",
-		"      COMPREPLY=( $(compgen -W \"help next streams text-a-day\" -- \"$cur\") )",
 		"      ;;",
 		"    next)",
 		"      COMPREPLY=( $(compgen -W \"--json help text-a-day\" -- \"$cur\") )",
@@ -179,7 +169,7 @@ func zshCompletionScript() string {
 		"      COMPREPLY=( $(compgen -W \"inspect render fetch cache clear-cache help\" -- \"$cur\") )",
 		"      ;;",
 		"    *)",
-		"      COMPREPLY=( $(compgen -W \"help completion list next streams text-a-day\" -- \"$cur\") )",
+		"      COMPREPLY=( $(compgen -W \"help completion next streams text-a-day\" -- \"$cur\") )",
 		"      ;;",
 		"  esac",
 		"}",
@@ -191,9 +181,9 @@ func commandHelp(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "next":
 		return nextHelp()
-	case "streams", "list":
+	case "streams":
 		return streamsHelp()
-	case "text-a-day", "textadayfeed", "textaday":
+	case "text-a-day":
 		return textADayHelp()
 	case "completion":
 		return completionHelp()
