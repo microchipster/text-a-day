@@ -38,6 +38,8 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 - [ ] today in history to zHistory
 - [ ] word of the day in another language, french/spanish/chinese/thai
 - [ ] nasa images of the day
+- [ ] bereal room with an @room randomly to get you to be real, need web ui for this so you can post the link that takes the picture from both sides
+- [ ] shared reminders, with ability to have a room that you curate membership for
 
 ## Required behavior
 
@@ -62,7 +64,6 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 - [ ] ability to learn from user emojis, read receipts, and comments
 
 ## Removed from scope
-
 
 ## Open questions
 
