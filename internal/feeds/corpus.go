@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"path/filepath"
 	"sort"
@@ -175,13 +176,19 @@ func loadWordEnrichment(ctx context.Context, path string) map[string]wordEnrichm
 	}
 	resolved, err := resolveSourcePath(ctx, path)
 	if err != nil {
+		log.Printf("textaday: cannot resolve dictionary source %q: %v", path, err)
 		return result
 	}
 	if strings.HasSuffix(strings.ToLower(resolved), ".db") || strings.HasSuffix(strings.ToLower(resolved), ".sqlite") {
 		return loadSQLiteWordEnrichment(resolved)
 	}
 	raw, err := readSourceBytes(ctx, path)
-	if err != nil || json.Unmarshal(raw, &result) != nil {
+	if err != nil {
+		log.Printf("textaday: cannot read dictionary source %q: %v", path, err)
+		return result
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		log.Printf("textaday: cannot parse dictionary source %q: %v", path, err)
 		return map[string]wordEnrichment{}
 	}
 	normalized := map[string]wordEnrichment{}
@@ -195,11 +202,13 @@ func loadSQLiteWordEnrichment(path string) map[string]wordEnrichment {
 	result := map[string]wordEnrichment{}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
+		log.Printf("textaday: cannot open dictionary database %q: %v", path, err)
 		return result
 	}
 	defer db.Close()
 	rows, err := db.Query(`SELECT word, definition FROM dictionary WHERE word <> ''`)
 	if err != nil {
+		log.Printf("textaday: dictionary database %q has no readable dictionary table: %v", path, err)
 		return result
 	}
 	defer rows.Close()
@@ -211,6 +220,9 @@ func loadSQLiteWordEnrichment(path string) map[string]wordEnrichment {
 		entry := result[normalizeWord(word)]
 		entry.Definition = strings.TrimSpace(strings.Join(nonEmpty([]string{entry.Definition, definition}), "; "))
 		result[normalizeWord(word)] = entry
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("textaday: reading dictionary table %q failed: %v", path, err)
 	}
 	thesaurus, err := db.Query(`SELECT word, synonyms, antonyms FROM thesaurus WHERE word <> ''`)
 	if err == nil {
@@ -226,6 +238,11 @@ func loadSQLiteWordEnrichment(path string) map[string]wordEnrichment {
 			entry.Antonyms = appendUnique(entry.Antonyms, splitList(antonyms)...)
 			result[key] = entry
 		}
+		if err := thesaurus.Err(); err != nil {
+			log.Printf("textaday: reading thesaurus table %q failed: %v", path, err)
+		}
+	} else {
+		log.Printf("textaday: dictionary database %q has no readable thesaurus table: %v", path, err)
 	}
 	return result
 }
@@ -259,13 +276,19 @@ func loadWordRhymes(ctx context.Context, path string) map[string][]string {
 	}
 	resolved, err := resolveSourcePath(ctx, path)
 	if err != nil {
+		log.Printf("textaday: cannot resolve rhyme source %q: %v", path, err)
 		return result
 	}
 	if strings.HasSuffix(strings.ToLower(resolved), ".db") || strings.HasSuffix(strings.ToLower(resolved), ".sqlite") {
 		return loadSQLiteWordRhymes(resolved)
 	}
 	raw, err := readSourceBytes(ctx, path)
-	if err != nil || json.Unmarshal(raw, &result) != nil {
+	if err != nil {
+		log.Printf("textaday: cannot read rhyme source %q: %v", path, err)
+		return result
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		log.Printf("textaday: cannot parse rhyme source %q: %v", path, err)
 		return map[string][]string{}
 	}
 	normalized := map[string][]string{}
@@ -279,49 +302,64 @@ func loadSQLiteWordRhymes(path string) map[string][]string {
 	result := map[string][]string{}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
+		log.Printf("textaday: cannot open rhyme database %q: %v", path, err)
 		return result
 	}
 	defer db.Close()
-	groups := map[string][]string{}
+	groups := [4]map[string][]string{
+		{},
+		{},
+		{},
+		{},
+	}
 	rows, err := db.Query(`
-		SELECT word, last_syllable, last_two_syllables, last_three_syllables
+		SELECT word, stress_syllables, last_syllable, last_two_syllables, last_three_syllables
 		FROM word_variants
-		WHERE has_definition <> 0
+		WHERE has_definition = 1
 		  AND (last_syllable <> '' OR last_two_syllables <> '' OR last_three_syllables <> '')`)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
-			var word, last, lastTwo, lastThree string
-			if rows.Scan(&word, &last, &lastTwo, &lastThree) == nil {
-				addRhymeGroupWords(groups, word, last, lastTwo, lastThree)
+			var word, stress, last, lastTwo, lastThree string
+			if rows.Scan(&word, &stress, &last, &lastTwo, &lastThree) == nil {
+				addRhymeVariant(groups[:], word, stress, last, lastTwo, lastThree)
 			}
+		}
+		if err := rows.Err(); err != nil {
+			log.Printf("textaday: reading rhyme variants %q failed: %v", path, err)
 		}
 	} else {
 		// Keep accepting small databases used by older integrations and tests.
 		rows, err = db.Query(`SELECT word, last_two_syllables FROM word_variants WHERE last_two_syllables <> ''`)
 		if err != nil {
+			log.Printf("textaday: dictionary database %q has no readable rhyme table: %v", path, err)
 			return result
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var word, signature string
 			if rows.Scan(&word, &signature) == nil {
-				addRhymeGroupWords(groups, word, signature)
+				addRhymeGroupWords(groups[2], word, signature)
 			}
 		}
+		if err := rows.Err(); err != nil {
+			log.Printf("textaday: reading legacy rhyme variants %q failed: %v", path, err)
+		}
 	}
-	groupKeys := make([]string, 0, len(groups))
-	for key := range groups {
-		groupKeys = append(groupKeys, key)
-	}
-	sort.Strings(groupKeys)
-	for _, key := range groupKeys {
-		words := append([]string(nil), groups[key]...)
-		sort.Strings(words)
-		for _, word := range words {
-			for _, other := range words {
-				if other != word && len(result[word]) < 20 {
-					result[word] = appendUnique(result[word], other)
+	for _, group := range groups {
+		groupKeys := make([]string, 0, len(group))
+		for key := range group {
+			groupKeys = append(groupKeys, key)
+		}
+		sort.Strings(groupKeys)
+		for _, key := range groupKeys {
+			words := append([]string(nil), group[key]...)
+			sort.Strings(words)
+			for _, word := range words {
+				for _, other := range words {
+					if other != word && len(result[word]) < 20 {
+						result[word] = appendUnique(result[word], other)
+					}
 				}
 			}
 		}
@@ -329,15 +367,22 @@ func loadSQLiteWordRhymes(path string) map[string][]string {
 	return result
 }
 
-func addRhymeGroupWords(groups map[string][]string, word string, signatures ...string) {
+func addRhymeVariant(groups []map[string][]string, word, stress, last, lastTwo, lastThree string) {
+	addRhymeGroupWords(groups[0], word, stress)
+	addRhymeGroupWords(groups[1], word, last)
+	addRhymeGroupWords(groups[2], word, lastTwo)
+	addRhymeGroupWords(groups[3], word, lastThree)
+}
+
+func addRhymeGroupWords(group map[string][]string, word string, signatures ...string) {
 	word = normalizeWord(word)
 	if word == "" {
 		return
 	}
-	for index, signature := range signatures {
+	for _, signature := range signatures {
 		signature = strings.TrimSpace(signature)
 		if signature != "" {
-			groups[fmt.Sprintf("%d:%s", index, signature)] = appendUnique(groups[fmt.Sprintf("%d:%s", index, signature)], word)
+			group[signature] = appendUnique(group[signature], word)
 		}
 	}
 }
