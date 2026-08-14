@@ -11,7 +11,7 @@ import (
 	"textaday/internal/model"
 )
 
-func TestOpenRouterChatCompletionRetriesEmptyResponse(t *testing.T) {
+func TestAIChatCompletionRetriesEmptyResponse(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -25,8 +25,8 @@ func TestOpenRouterChatCompletionRetriesEmptyResponse(t *testing.T) {
 	defer server.Close()
 
 	service := &Service{quoteJudgeClient: server.Client()}
-	var response openRouterChatCompletionResponse
-	if err := service.openRouterChatCompletion(context.Background(), "test-key", server.URL, map[string]string{"model": "test-model"}, &response); err != nil {
+	var response chatCompletionResponse
+	if err := service.chatCompletion(context.Background(), "test-key", server.URL, map[string]string{"model": "test-model"}, &response); err != nil {
 		t.Fatalf("completion: %v", err)
 	}
 	if calls != 2 {
@@ -75,7 +75,7 @@ func TestQuoteJudgePromptIncludesCalibrationExamples(t *testing.T) {
 	}
 }
 
-func TestOpenRouterChatCompletionReportsErrorBody(t *testing.T) {
+func TestAIChatCompletionReportsErrorBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":{"message":"invalid model"}}`))
@@ -83,9 +83,9 @@ func TestOpenRouterChatCompletionReportsErrorBody(t *testing.T) {
 	defer server.Close()
 
 	service := &Service{quoteJudgeClient: server.Client()}
-	var response openRouterChatCompletionResponse
-	err := service.openRouterChatCompletion(context.Background(), "test-key", server.URL, map[string]string{"model": "bad-model"}, &response)
+	var response chatCompletionResponse
+	err := service.chatCompletion(context.Background(), "test-key", server.URL, map[string]string{"model": "bad-model"}, &response)
 	if err == nil || !strings.Contains(err.Error(), "invalid model") {
-		t.Fatalf("expected OpenRouter error body, got %v", err)
+		t.Fatalf("expected AI error body, got %v", err)
 	}
 }

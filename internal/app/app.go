@@ -69,9 +69,9 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 		return nil, err
 	}
 	textADay, err := textadayfeed.New(filepath.Join(cfg.DataDir, "text-a-day"), textADayURL(cfg), textadayfeed.Options{
-		OpenRouterAPIKey:  cfg.TextADayOpenRouterAPIKey,
-		OpenRouterModel:   cfg.TextADayOpenRouterModel,
-		OpenRouterBaseURL: cfg.TextADayOpenRouterBaseURL,
+		APIKey: cfg.TextADayAIAPIKey,
+		Model:  cfg.TextADayAIModel,
+		APIURL: cfg.TextADayAIURL,
 	}, nil, logger)
 	if err != nil {
 		return nil, err
@@ -257,7 +257,7 @@ func (s *Service) HealthCheck(ctx context.Context) error {
 		if !spec.Deployed() {
 			continue
 		}
-		if s.isTextADay(spec) || (s.isWordSource(spec) && strings.TrimSpace(s.config.TextADayOpenRouterAPIKey) != "") {
+		if s.isTextADay(spec) || (s.isWordSource(spec) && strings.TrimSpace(s.config.TextADayAIAPIKey) != "") {
 			textHealthRequired = true
 			break
 		}
@@ -538,7 +538,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 				break
 			}
 			if reason == "" {
-				reason = "quote rejected by OpenRouter"
+				reason = "quote rejected by AI judge"
 			}
 			if err := s.store.MarkNeverShow(choice.ItemID, reason); err != nil {
 				s.logger.Printf("quote judge rejected %s but failed to mark never-show: %v", choice.ItemID, err)
@@ -1163,12 +1163,13 @@ func (s *Service) Uninstall(ctx context.Context) error {
 	s.config.MatrixAccessToken = ""
 	s.config.MatrixUserID = ""
 	s.config.MatrixCryptoPickleKey = ""
-	s.config.TextADayOpenRouterAPIKey = ""
-	s.config.TextADayOpenRouterModel = ""
-	s.config.QuoteOpenRouterAPIKey = ""
-	s.config.QuoteOpenRouterModel = ""
-	s.config.QuoteOpenRouterFallback = ""
-	s.config.QuoteOpenRouterBaseURL = ""
+	s.config.TextADayAIAPIKey = ""
+	s.config.TextADayAIModel = ""
+	s.config.QuoteAIAPIKey = ""
+	s.config.QuoteAIModel = ""
+	s.config.QuoteAIFallback = ""
+	s.config.TextADayAIURL = ""
+	s.config.QuoteAIURL = ""
 	s.config.Streams = nil
 	if err := s.saveConfig(); err != nil {
 		return err

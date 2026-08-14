@@ -27,7 +27,7 @@ func TestEngineFetchParseAndCache(t *testing.T) {
 	}))
 	defer server.Close()
 
-	engine, err := New(t.TempDir(), server.URL, Options{OpenRouterAPIKey: "test-key", OpenRouterModel: "test-model", OpenRouterBaseURL: server.URL + "/api/v1"}, server.Client(), nil)
+	engine, err := New(t.TempDir(), server.URL, Options{APIKey: "test-key", Model: "test-model", APIURL: server.URL + "/api/v1"}, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestEngineFetchParseAndCache(t *testing.T) {
 	}
 }
 
-func TestEngineSummarizesViaOpenRouter(t *testing.T) {
+func TestEngineSummarizesViaAI(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/" || r.URL.Path == "/pilot":
@@ -100,7 +100,7 @@ func TestEngineSummarizesViaOpenRouter(t *testing.T) {
 				t.Fatalf("summary prompt contains unrelated content: %q", userContent)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"choices": []map[string]any{{"message": map[string]any{"content": "OpenRouter summary."}}},
+				"choices": []map[string]any{{"message": map[string]any{"content": "AI summary."}}},
 			})
 		default:
 			http.NotFound(w, r)
@@ -108,7 +108,7 @@ func TestEngineSummarizesViaOpenRouter(t *testing.T) {
 	}))
 	defer server.Close()
 
-	engine, err := New(t.TempDir(), server.URL, Options{OpenRouterAPIKey: "test-key", OpenRouterModel: "test-model", OpenRouterBaseURL: server.URL + "/api/v1"}, server.Client(), nil)
+	engine, err := New(t.TempDir(), server.URL, Options{APIKey: "test-key", Model: "test-model", APIURL: server.URL + "/api/v1"}, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestEngineSummarizesViaOpenRouter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("inspect: %v", err)
 	}
-	if !strings.Contains(result.Messages[4], "OpenRouter summary.") {
+	if !strings.Contains(result.Messages[4], "AI summary.") {
 		t.Fatalf("unexpected summary message: %q", result.Messages[4])
 	}
 }
@@ -139,7 +139,7 @@ func TestEngineHealthCheckUsesConfiguredModel(t *testing.T) {
 	}))
 	defer server.Close()
 
-	engine, err := New(t.TempDir(), server.URL, Options{OpenRouterAPIKey: "test-key", OpenRouterModel: "configured-model", OpenRouterBaseURL: server.URL}, server.Client(), nil)
+	engine, err := New(t.TempDir(), server.URL, Options{APIKey: "test-key", Model: "configured-model", APIURL: server.URL}, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
@@ -150,17 +150,17 @@ func TestEngineHealthCheckUsesConfiguredModel(t *testing.T) {
 }
 
 func TestEngineHealthCheckRequiresConfiguredModel(t *testing.T) {
-	engine, err := New(t.TempDir(), "https://example.com", Options{OpenRouterAPIKey: "test-key"}, nil, nil)
+	engine, err := New(t.TempDir(), "https://example.com", Options{APIKey: "test-key", APIURL: "https://ai.example.com/v1"}, nil, nil)
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
 	defer engine.Close()
-	if err := engine.HealthCheck(context.Background()); !errors.Is(err, errOpenRouterModelRequired) {
+	if err := engine.HealthCheck(context.Background()); !errors.Is(err, errAIModelRequired) {
 		t.Fatalf("expected model error, got %v", err)
 	}
 }
 
-func TestEngineRequiresOpenRouterAPIKey(t *testing.T) {
+func TestEngineRequiresAIAPIKey(t *testing.T) {
 	fetched := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fetched = true
@@ -174,15 +174,21 @@ func TestEngineRequiresOpenRouterAPIKey(t *testing.T) {
 	defer engine.Close()
 
 	_, err = engine.Inspect(context.Background(), time.Date(2026, 7, 6, 0, 0, 0, 0, time.UTC))
-	if !errors.Is(err, errOpenRouterAPIKeyRequired) {
+	if !errors.Is(err, errAIAPIKeyRequired) {
 		t.Fatalf("expected missing API key error, got %v", err)
 	}
 	if fetched {
-		t.Fatal("source fetched without an OpenRouter API key")
+		t.Fatal("source fetched without an AI API key")
 	}
 }
 
-func TestEngineFailsWhenOpenRouterSummaryFails(t *testing.T) {
+func TestEngineRequiresAIAPIURLWhenConfigured(t *testing.T) {
+	if _, err := New(t.TempDir(), "https://example.com", Options{APIKey: "test-key", Model: "test-model"}, nil, nil); err == nil || !strings.Contains(err.Error(), "AI API URL is required") {
+		t.Fatalf("expected AI API URL error, got %v", err)
+	}
+}
+
+func TestEngineFailsWhenAISummaryFails(t *testing.T) {
 	completionCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -197,7 +203,7 @@ func TestEngineFailsWhenOpenRouterSummaryFails(t *testing.T) {
 	}))
 	defer server.Close()
 
-	engine, err := New(t.TempDir(), server.URL, Options{OpenRouterAPIKey: "test-key", OpenRouterModel: "test-model", OpenRouterBaseURL: server.URL + "/api/v1"}, server.Client(), nil)
+	engine, err := New(t.TempDir(), server.URL, Options{APIKey: "test-key", Model: "test-model", APIURL: server.URL + "/api/v1"}, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
@@ -210,7 +216,7 @@ func TestEngineFailsWhenOpenRouterSummaryFails(t *testing.T) {
 	if _, err := engine.Inspect(context.Background(), day); err == nil || !strings.Contains(err.Error(), "failure backoff") {
 		t.Fatalf("expected summary backoff error, got %v", err)
 	}
-	if completionCalls != openRouterMaxAttempts {
+	if completionCalls != aiMaxAttempts {
 		t.Fatalf("expected failed request to enter backoff, got %d completion calls", completionCalls)
 	}
 }

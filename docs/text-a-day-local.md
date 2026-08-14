@@ -53,7 +53,7 @@ Commands:
 - `go run ./cmd/textaday text-a-day cache` lists cached days.
 - `go run ./cmd/textaday text-a-day clear-cache` clears the sqlite cache and cached HTML files.
 - `examples/config.yaml` is a minimal CLI configuration example with the word histogram already wired in and the dictionary URL frozen upstream.
-- Set both `text_a_day_openrouter_api_key` and `text_a_day_openrouter_model` in config. Text A Day requires both and fails before fetching source when either is missing. No model ID is hardcoded. Run `go run ./cmd/textaday health` to validate configured OpenRouter credentials, model access, and JSON responses. If OpenRouter fails during summarization, entry still posts with `AI summary unavailable.` and retries summary generation on next load.
+- Set `text_a_day_ai_api_key`, `text_a_day_ai_model`, and `text_a_day_ai_url` in config. The URL is required and must point to an OpenAI-compatible `/v1` API endpoint. Text A Day fails before fetching source when any required AI setting is missing. Run `go run ./cmd/textaday health` to validate credentials, model access, and JSON responses. Configure quote-specific `quote_ai_*` settings when quote judging uses a separate endpoint or model.
 
 The word histogram accepts either CSV with `word,count` rows or JSON containing either a `{ "word": count }` object or an array of `{ "word": "...", "count": 1 }` records. Treat it as familiarity input: higher counts mean "community already knows this word" and should suppress selection, not reward rarity. Add it later, change it later, and redeploy will pick up the new file.
 

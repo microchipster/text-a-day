@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"textaday/internal/model"
-	"textaday/internal/textadayfeed"
 )
 
 func (s *Service) isWordSource(spec model.StreamSpec) bool {
@@ -22,17 +21,17 @@ func (s *Service) isWordSource(spec model.StreamSpec) bool {
 }
 
 func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec, candidate model.Candidate) (model.Candidate, bool, error) {
-	apiKey := strings.TrimSpace(s.config.TextADayOpenRouterAPIKey)
+	apiKey := strings.TrimSpace(s.config.TextADayAIAPIKey)
 	if apiKey == "" {
 		return candidate, false, nil
 	}
-	baseURL := strings.TrimSpace(s.config.TextADayOpenRouterBaseURL)
+	baseURL := strings.TrimSpace(s.config.TextADayAIURL)
 	if baseURL == "" {
-		baseURL = textadayfeed.DefaultOpenRouterBaseURL
+		return candidate, false, errors.New("word AI API URL is required")
 	}
-	modelName := strings.TrimSpace(s.config.TextADayOpenRouterModel)
+	modelName := strings.TrimSpace(s.config.TextADayAIModel)
 	if modelName == "" {
-		return candidate, false, errors.New("word OpenRouter model is required")
+		return candidate, false, errors.New("word AI model is required")
 	}
 	result, err := s.requestWordSentence(ctx, apiKey, baseURL, modelName, wordBoostPrompt(spec, candidate))
 	if err != nil {
@@ -75,24 +74,24 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 	} else if backoff {
 		return wordBoostResult{}, errors.New("word sentence request is in failure backoff")
 	}
-	requestBody := openRouterChatCompletionRequest{
+	requestBody := chatCompletionRequest{
 		Model:       modelName,
 		Temperature: 0.6,
 		TopP:        1,
 		MaxTokens:   120,
-		Messages: []openRouterChatMessage{
+		Messages: []chatMessage{
 			{Role: "system", Content: "You improve vocabulary example sentences. Return JSON only: {\"sentence\":\"...\"}. Keep the sentence faithful, vivid, and natural. If unsure, lightly polish the existing sentence rather than changing the meaning."},
 			{Role: "user", Content: prompt},
 		},
 	}
-	var response openRouterChatCompletionResponse
-	if err := s.openRouterChatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
+	var response chatCompletionResponse
+	if err := s.chatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
 		_ = s.cacheRequestFailure(key, cacheNow())
 		return wordBoostResult{}, err
 	}
 	if len(response.Choices) == 0 {
 		_ = s.cacheRequestFailure(key, cacheNow())
-		return wordBoostResult{}, errors.New("openrouter response did not include choices")
+		return wordBoostResult{}, errors.New("AI response did not include choices")
 	}
 	result, err := decodeWordBoost(response.Choices[0].Message.Content)
 	if err != nil {
@@ -112,7 +111,7 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 func decodeWordBoost(raw string) (wordBoostResult, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return wordBoostResult{}, errors.New("openrouter response was empty")
+		return wordBoostResult{}, errors.New("AI response was empty")
 	}
 	jsonText := raw
 	if start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}'); start >= 0 && end > start {
@@ -149,7 +148,7 @@ func decodeWordBoost(raw string) (wordBoostResult, error) {
 	raw = strings.TrimPrefix(raw, "Sentence:")
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return wordBoostResult{}, errors.New("openrouter response was empty")
+		return wordBoostResult{}, errors.New("AI response was empty")
 	}
 	return wordBoostResult{Sentence: normalizeWordSentence(raw)}, nil
 }

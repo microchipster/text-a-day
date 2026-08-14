@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"textaday/internal/model"
-	"textaday/internal/textadayfeed"
 )
 
 const (
@@ -20,20 +19,20 @@ const (
 	quoteJudgeRetryDelay  = 250 * time.Millisecond
 )
 
-type openRouterChatCompletionRequest struct {
-	Model       string                  `json:"model"`
-	Messages    []openRouterChatMessage `json:"messages"`
-	Temperature float64                 `json:"temperature,omitempty"`
-	TopP        float64                 `json:"top_p,omitempty"`
-	MaxTokens   int                     `json:"max_tokens,omitempty"`
+type chatCompletionRequest struct {
+	Model       string        `json:"model"`
+	Messages    []chatMessage `json:"messages"`
+	Temperature float64       `json:"temperature,omitempty"`
+	TopP        float64       `json:"top_p,omitempty"`
+	MaxTokens   int           `json:"max_tokens,omitempty"`
 }
 
-type openRouterChatMessage struct {
+type chatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
 }
 
-type openRouterChatCompletionResponse struct {
+type chatCompletionResponse struct {
 	Choices []struct {
 		Message struct {
 			Content string `json:"content"`
@@ -55,8 +54,11 @@ func (s *Service) shouldSkipQuoteCandidate(ctx context.Context, spec model.Strea
 	if apiKey == "" {
 		return false, "", false, nil
 	}
+	if strings.TrimSpace(baseURL) == "" {
+		return false, "", false, errors.New("quote judge AI API URL is required")
+	}
 	if len(models) == 0 {
-		return false, "", false, errors.New("quote judge OpenRouter model is required")
+		return false, "", false, errors.New("quote judge AI model is required")
 	}
 	prompt := quoteJudgePrompt(spec, candidate)
 	var lastErr error
@@ -72,26 +74,23 @@ func (s *Service) shouldSkipQuoteCandidate(ctx context.Context, spec model.Strea
 }
 
 func (s *Service) quoteJudgeSettings() (string, string, []string) {
-	apiKey := strings.TrimSpace(s.config.QuoteOpenRouterAPIKey)
+	apiKey := strings.TrimSpace(s.config.QuoteAIAPIKey)
 	if apiKey == "" {
-		apiKey = strings.TrimSpace(s.config.TextADayOpenRouterAPIKey)
+		apiKey = strings.TrimSpace(s.config.TextADayAIAPIKey)
 	}
-	baseURL := strings.TrimSpace(s.config.QuoteOpenRouterBaseURL)
+	baseURL := strings.TrimSpace(s.config.QuoteAIURL)
 	if baseURL == "" {
-		baseURL = strings.TrimSpace(s.config.TextADayOpenRouterBaseURL)
+		baseURL = strings.TrimSpace(s.config.TextADayAIURL)
 	}
-	if baseURL == "" {
-		baseURL = textadayfeed.DefaultOpenRouterBaseURL
-	}
-	model := strings.TrimSpace(s.config.QuoteOpenRouterModel)
+	model := strings.TrimSpace(s.config.QuoteAIModel)
 	if model == "" {
-		model = strings.TrimSpace(s.config.TextADayOpenRouterModel)
+		model = strings.TrimSpace(s.config.TextADayAIModel)
 	}
 	models := []string{}
 	if model != "" {
 		models = append(models, model)
 	}
-	fallback := strings.TrimSpace(s.config.QuoteOpenRouterFallback)
+	fallback := strings.TrimSpace(s.config.QuoteAIFallback)
 	if fallback != "" && (len(models) == 0 || fallback != models[0]) {
 		models = append(models, fallback)
 	}
@@ -103,12 +102,15 @@ func (s *Service) quoteJudgeHealthCheck(ctx context.Context) error {
 	if apiKey == "" {
 		return nil
 	}
-	if len(models) == 0 {
-		return errors.New("quote judge OpenRouter model is required")
+	if strings.TrimSpace(baseURL) == "" {
+		return errors.New("quote judge AI API URL is required")
 	}
-	requestBody := openRouterChatCompletionRequest{
+	if len(models) == 0 {
+		return errors.New("quote judge AI model is required")
+	}
+	requestBody := chatCompletionRequest{
 		Model: models[0],
-		Messages: []openRouterChatMessage{{
+		Messages: []chatMessage{{
 			Role:    "user",
 			Content: "Reply with OK.",
 		}},
@@ -116,21 +118,21 @@ func (s *Service) quoteJudgeHealthCheck(ctx context.Context) error {
 	}
 	key := requestCacheKey("quote-health", apiKey, baseURL, models[0], "Reply with OK.")
 	if cached, ok, backoff := s.cachedRequest(key, cacheNow()); ok {
-		var response openRouterChatCompletionResponse
+		var response chatCompletionResponse
 		if err := json.Unmarshal([]byte(cached), &response); err == nil && len(response.Choices) > 0 {
 			return nil
 		}
 	} else if backoff {
-		return fmt.Errorf("OpenRouter quote judge health check is in failure backoff for model %q", models[0])
+		return fmt.Errorf("AI quote judge health check is in failure backoff for model %q", models[0])
 	}
-	var response openRouterChatCompletionResponse
-	if err := s.openRouterChatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
+	var response chatCompletionResponse
+	if err := s.chatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
 		_ = s.cacheRequestFailure(key, cacheNow())
-		return fmt.Errorf("OpenRouter quote judge health check failed for model %q: %w", models[0], err)
+		return fmt.Errorf("AI quote judge health check failed for model %q: %w", models[0], err)
 	}
 	if len(response.Choices) == 0 {
 		_ = s.cacheRequestFailure(key, cacheNow())
-		return fmt.Errorf("OpenRouter quote judge health check returned no choices for model %q", models[0])
+		return fmt.Errorf("AI quote judge health check returned no choices for model %q", models[0])
 	}
 	if data, err := json.Marshal(response); err == nil {
 		_ = s.cacheRequestSuccess(key, string(data))
@@ -148,25 +150,25 @@ func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, mod
 	} else if backoff {
 		return quoteDecision{}, errors.New("quote judge request is in failure backoff")
 	}
-	requestBody := openRouterChatCompletionRequest{
+	requestBody := chatCompletionRequest{
 		Model:       modelName,
 		Temperature: 0,
 		TopP:        1,
 		MaxTokens:   120,
-		Messages: []openRouterChatMessage{
+		Messages: []chatMessage{
 			{Role: "system", Content: "You judge whether text is a self-contained quote of the day. Reject narrative, scene setting, plot exposition, erotic passages, dialogue fragments, and book or chapter excerpts even when attribution is present. Approve unusual but self-contained insights. Reply with JSON only: {\"approve\":true|false,\"reason\":\"short reason\"}. If genuinely unsure, approve."},
 			{Role: "user", Content: prompt},
 		},
 	}
 	var lastErr error
 	for attempt := 1; attempt <= quoteJudgeMaxAttempts; attempt++ {
-		var response openRouterChatCompletionResponse
-		if err := s.openRouterChatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
+		var response chatCompletionResponse
+		if err := s.chatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
 			_ = s.cacheRequestFailure(key, cacheNow())
 			return quoteDecision{}, err
 		}
 		if len(response.Choices) == 0 {
-			lastErr = errors.New("openrouter response did not include choices")
+			lastErr = errors.New("AI response did not include choices")
 		} else if decision, err := decodeQuoteDecision(response.Choices[0].Message.Content); err == nil {
 			data, marshalErr := json.Marshal(decision)
 			if marshalErr != nil {
@@ -189,7 +191,7 @@ func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, mod
 	return quoteDecision{}, lastErr
 }
 
-func (s *Service) openRouterChatCompletion(ctx context.Context, apiKey, baseURL string, payload any, out any) error {
+func (s *Service) chatCompletion(ctx context.Context, apiKey, baseURL string, payload any, out any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -222,7 +224,7 @@ func (s *Service) openRouterChatCompletion(ctx context.Context, apiKey, baseURL 
 			status := response.StatusCode
 			message, readErr := io.ReadAll(io.LimitReader(response.Body, 4096))
 			response.Body.Close()
-			lastErr = fmt.Errorf("openrouter chat completion: %s: %s", response.Status, strings.TrimSpace(string(message)))
+			lastErr = fmt.Errorf("AI chat completion: %s: %s", response.Status, strings.TrimSpace(string(message)))
 			if readErr != nil {
 				lastErr = fmt.Errorf("%w (reading error body: %v)", lastErr, readErr)
 			}
@@ -236,7 +238,7 @@ func (s *Service) openRouterChatCompletion(ctx context.Context, apiKey, baseURL 
 		if decodeErr == nil {
 			return nil
 		}
-		lastErr = fmt.Errorf("decode openrouter response: %w", decodeErr)
+		lastErr = fmt.Errorf("decode AI response: %w", decodeErr)
 	}
 	return lastErr
 }
@@ -265,7 +267,7 @@ type quoteDecision struct {
 func decodeQuoteDecision(raw string) (quoteDecision, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return quoteDecision{}, errors.New("openrouter response was empty")
+		return quoteDecision{}, errors.New("AI response was empty")
 	}
 	if idx := strings.Index(raw, "{"); idx >= 0 {
 		raw = raw[idx:]
@@ -290,7 +292,7 @@ func decodeQuoteDecision(raw string) (quoteDecision, error) {
 		decision.Approve = !truthy(value)
 	}
 	if !decisionFound {
-		return quoteDecision{}, errors.New("openrouter response did not include an approval decision")
+		return quoteDecision{}, errors.New("AI response did not include an approval decision")
 	}
 	if value, ok := payload["reason"]; ok {
 		decision.Reason = strings.TrimSpace(fmt.Sprint(value))
@@ -301,7 +303,7 @@ func decodeQuoteDecision(raw string) (quoteDecision, error) {
 		}
 	}
 	if !decision.Approve && decision.Reason == "" {
-		decision.Reason = "quote rejected by OpenRouter"
+		decision.Reason = "quote rejected by AI judge"
 	}
 	return decision, nil
 }

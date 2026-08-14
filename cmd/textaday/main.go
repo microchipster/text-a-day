@@ -101,7 +101,7 @@ func main() {
 			if err := service.HealthCheck(ctx); err != nil {
 				logger.Fatalf("health check: %v", err)
 			}
-			fmt.Println("OpenRouter health check: ok")
+			fmt.Println("AI-compatible API health check: ok")
 			return
 		case "help":
 			if len(args) > 1 {
@@ -337,9 +337,9 @@ func runTextADay(ctx context.Context, logger *log.Logger, configPath string, arg
 		return err
 	}
 	engine, err := textadayfeed.New(filepath.Join(cfg.DataDir, "text-a-day"), textADayURL(cfg), textadayfeed.Options{
-		OpenRouterAPIKey:  cfg.TextADayOpenRouterAPIKey,
-		OpenRouterModel:   cfg.TextADayOpenRouterModel,
-		OpenRouterBaseURL: cfg.TextADayOpenRouterBaseURL,
+		APIKey: cfg.TextADayAIAPIKey,
+		Model:  cfg.TextADayAIModel,
+		APIURL: cfg.TextADayAIURL,
 	}, nil, logger)
 	if err != nil {
 		return err

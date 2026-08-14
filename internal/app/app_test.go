@@ -29,9 +29,9 @@ func TestPreviewStream(t *testing.T) {
 	defer server.Close()
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.TextADayOpenRouterAPIKey = "test-key"
-	cfg.TextADayOpenRouterModel = "test-model"
-	cfg.TextADayOpenRouterBaseURL = server.URL + "/api/v1"
+	cfg.TextADayAIAPIKey = "test-key"
+	cfg.TextADayAIModel = "test-model"
+	cfg.TextADayAIURL = server.URL + "/api/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "text-a-day",
 		Name: "Text A Day",
@@ -121,8 +121,9 @@ func TestPinnedRoomIDIsPersistedAndUsed(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.TextADayOpenRouterAPIKey = "test-key"
-	cfg.TextADayOpenRouterModel = "test-model"
+	cfg.TextADayAIAPIKey = "test-key"
+	cfg.TextADayAIModel = "test-model"
+	cfg.TextADayAIURL = "https://ai.example.com/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "text-a-day",
 		Name: "Text A Day",
@@ -174,10 +175,10 @@ func TestRunStreamFailsWhenAllQuotesAreRejected(t *testing.T) {
 	defer server.Close()
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.QuoteOpenRouterAPIKey = "quote-key"
-	cfg.QuoteOpenRouterModel = "test-model"
-	cfg.QuoteOpenRouterFallback = "openrouter/free"
-	cfg.QuoteOpenRouterBaseURL = server.URL + "/api/v1"
+	cfg.QuoteAIAPIKey = "quote-key"
+	cfg.QuoteAIModel = "test-model"
+	cfg.QuoteAIFallback = "fallback-model"
+	cfg.QuoteAIURL = server.URL + "/api/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "quote-of-the-day",
 		Name: "Quote of the Day",
@@ -237,10 +238,10 @@ func TestRunStreamFailsWhenQuoteJudgeIsUnavailable(t *testing.T) {
 	defer server.Close()
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.QuoteOpenRouterAPIKey = "quote-key"
-	cfg.QuoteOpenRouterModel = "test-model"
-	cfg.QuoteOpenRouterFallback = "openrouter/free"
-	cfg.QuoteOpenRouterBaseURL = server.URL + "/api/v1"
+	cfg.QuoteAIAPIKey = "quote-key"
+	cfg.QuoteAIModel = "test-model"
+	cfg.QuoteAIFallback = "fallback-model"
+	cfg.QuoteAIURL = server.URL + "/api/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "quote-of-the-day",
 		Name: "Quote of the Day",
@@ -323,9 +324,9 @@ func TestPreviewStreamBoostsWordSentence(t *testing.T) {
 	defer server.Close()
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.TextADayOpenRouterAPIKey = "summary-key"
-	cfg.TextADayOpenRouterModel = "summary-model"
-	cfg.TextADayOpenRouterBaseURL = server.URL + "/api/v1"
+	cfg.TextADayAIAPIKey = "summary-key"
+	cfg.TextADayAIModel = "summary-model"
+	cfg.TextADayAIURL = server.URL + "/api/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:        "word-of-the-day",
 		Name:      "Word of the Day",
@@ -375,9 +376,9 @@ func TestRunStreamFailsWhenWordBoostIsUnavailable(t *testing.T) {
 	defer server.Close()
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.TextADayOpenRouterAPIKey = "summary-key"
-	cfg.TextADayOpenRouterModel = "summary-model"
-	cfg.TextADayOpenRouterBaseURL = server.URL + "/api/v1"
+	cfg.TextADayAIAPIKey = "summary-key"
+	cfg.TextADayAIModel = "summary-model"
+	cfg.TextADayAIURL = server.URL + "/api/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:        "word-of-the-day",
 		Name:      "Word of the Day",
@@ -432,9 +433,9 @@ func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 	defer server.Close()
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.TextADayOpenRouterAPIKey = "summary-key"
-	cfg.TextADayOpenRouterModel = "summary-model"
-	cfg.TextADayOpenRouterBaseURL = server.URL + "/api/v1"
+	cfg.TextADayAIAPIKey = "summary-key"
+	cfg.TextADayAIModel = "summary-model"
+	cfg.TextADayAIURL = server.URL + "/api/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:        "word-of-the-day",
 		Name:      "Word of the Day",

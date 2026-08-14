@@ -24,31 +24,29 @@ import (
 )
 
 const DefaultBaseURL = "https://www.itssauquet.com/pilot"
-const DefaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
-
 const summaryPromptVersion = 2
 const textADayHeaderWidth = 42
-const openRouterMaxAttempts = 3
-const openRouterRetryDelay = 250 * time.Millisecond
+const aiMaxAttempts = 3
+const aiRetryDelay = 250 * time.Millisecond
 
-var errOpenRouterAPIKeyRequired = errors.New("text-a-day OpenRouter API key is required")
-var errOpenRouterModelRequired = errors.New("text-a-day OpenRouter model is required")
+var errAIAPIKeyRequired = errors.New("text-a-day AI API key is required")
+var errAIModelRequired = errors.New("text-a-day AI model is required")
 
 type Options struct {
-	OpenRouterAPIKey  string
-	OpenRouterModel   string
-	OpenRouterBaseURL string
+	APIKey string
+	Model  string
+	APIURL string
 }
 
 type Engine struct {
-	cacheDir          string
-	db                *sql.DB
-	client            *http.Client
-	baseURL           string
-	logger            *log.Logger
-	openRouterAPIKey  string
-	openRouterModel   string
-	openRouterBaseURL string
+	cacheDir string
+	db       *sql.DB
+	client   *http.Client
+	baseURL  string
+	logger   *log.Logger
+	apiKey   string
+	model    string
+	apiURL   string
 }
 
 type CacheRecord struct {
@@ -101,8 +99,8 @@ func New(cacheDir, baseURL string, opts Options, client *http.Client, logger *lo
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
-	if opts.OpenRouterBaseURL == "" {
-		opts.OpenRouterBaseURL = DefaultOpenRouterBaseURL
+	if strings.TrimSpace(opts.APIKey) != "" && strings.TrimSpace(opts.APIURL) == "" {
+		return nil, errors.New("AI API URL is required")
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
@@ -149,7 +147,7 @@ func New(cacheDir, baseURL string, opts Options, client *http.Client, logger *lo
 		db.Close()
 		return nil, err
 	}
-	return &Engine{cacheDir: cacheDir, db: db, client: client, baseURL: baseURL, logger: logger, openRouterAPIKey: strings.TrimSpace(opts.OpenRouterAPIKey), openRouterModel: strings.TrimSpace(opts.OpenRouterModel), openRouterBaseURL: strings.TrimRight(strings.TrimSpace(opts.OpenRouterBaseURL), "/")}, nil
+	return &Engine{cacheDir: cacheDir, db: db, client: client, baseURL: baseURL, logger: logger, apiKey: strings.TrimSpace(opts.APIKey), model: strings.TrimSpace(opts.Model), apiURL: strings.TrimRight(strings.TrimSpace(opts.APIURL), "/")}, nil
 }
 
 func (e *Engine) Close() error {
@@ -168,29 +166,29 @@ func (e *Engine) Inspect(ctx context.Context, day time.Time) (Rendered, error) {
 }
 
 func (e *Engine) HealthCheck(ctx context.Context) error {
-	if err := e.requireOpenRouterAPIKey(); err != nil {
+	if err := e.requireAIConfig(); err != nil {
 		return err
 	}
-	requestBody := openRouterChatCompletionRequest{
-		Model: e.openRouterModel,
-		Messages: []openRouterChatMessage{{
+	requestBody := chatCompletionRequest{
+		Model: e.model,
+		Messages: []chatMessage{{
 			Role:    "user",
 			Content: "Reply with OK.",
 		}},
 		MaxTokens: 1,
 	}
-	var response openRouterChatCompletionResponse
-	if _, err := e.openRouterRequest(ctx, requestBody, &response); err != nil {
-		return fmt.Errorf("OpenRouter health check failed for model %q: %w", e.openRouterModel, err)
+	var response chatCompletionResponse
+	if _, err := e.aiRequest(ctx, requestBody, &response); err != nil {
+		return fmt.Errorf("AI health check failed for model %q: %w", e.model, err)
 	}
 	if len(response.Choices) == 0 {
-		return fmt.Errorf("OpenRouter health check returned no choices for model %q", e.openRouterModel)
+		return fmt.Errorf("AI health check returned no choices for model %q", e.model)
 	}
 	return nil
 }
 
 func (e *Engine) Load(ctx context.Context, day time.Time) (Document, error) {
-	if err := e.requireOpenRouterAPIKey(); err != nil {
+	if err := e.requireAIConfig(); err != nil {
 		return Document{}, err
 	}
 	key := dayKey(day)
@@ -228,7 +226,7 @@ func (e *Engine) Load(ctx context.Context, day time.Time) (Document, error) {
 }
 
 func (e *Engine) Refresh(ctx context.Context, day time.Time) (Document, error) {
-	if err := e.requireOpenRouterAPIKey(); err != nil {
+	if err := e.requireAIConfig(); err != nil {
 		return Document{}, err
 	}
 	key := dayKey(day)
@@ -513,36 +511,39 @@ func (e *Engine) finalizeDocument(ctx context.Context, doc *Document) error {
 }
 
 func (e *Engine) generateSummary(ctx context.Context, doc Document) (string, error) {
-	if err := e.requireOpenRouterAPIKey(); err != nil {
+	if err := e.requireAIConfig(); err != nil {
 		return "", err
 	}
-	return e.summarizeViaOpenRouter(ctx, doc)
+	return e.summarizeViaAI(ctx, doc)
 }
 
-func (e *Engine) requireOpenRouterAPIKey() error {
-	if strings.TrimSpace(e.openRouterAPIKey) == "" {
-		return errOpenRouterAPIKeyRequired
+func (e *Engine) requireAIConfig() error {
+	if strings.TrimSpace(e.apiKey) == "" {
+		return errAIAPIKeyRequired
 	}
-	if strings.TrimSpace(e.openRouterModel) == "" {
-		return errOpenRouterModelRequired
+	if strings.TrimSpace(e.model) == "" {
+		return errAIModelRequired
+	}
+	if strings.TrimSpace(e.apiURL) == "" {
+		return errors.New("text-a-day AI API URL is required")
 	}
 	return nil
 }
 
-type openRouterChatCompletionRequest struct {
-	Model       string                  `json:"model"`
-	Messages    []openRouterChatMessage `json:"messages"`
-	Temperature float64                 `json:"temperature,omitempty"`
-	TopP        float64                 `json:"top_p,omitempty"`
-	MaxTokens   int                     `json:"max_tokens,omitempty"`
+type chatCompletionRequest struct {
+	Model       string        `json:"model"`
+	Messages    []chatMessage `json:"messages"`
+	Temperature float64       `json:"temperature,omitempty"`
+	TopP        float64       `json:"top_p,omitempty"`
+	MaxTokens   int           `json:"max_tokens,omitempty"`
 }
 
-type openRouterChatMessage struct {
+type chatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
 }
 
-type openRouterChatCompletionResponse struct {
+type chatCompletionResponse struct {
 	Choices []struct {
 		Message struct {
 			Content string `json:"content"`
@@ -550,31 +551,31 @@ type openRouterChatCompletionResponse struct {
 	} `json:"choices"`
 }
 
-func (e *Engine) summarizeViaOpenRouter(ctx context.Context, doc Document) (string, error) {
-	requestBody := openRouterChatCompletionRequest{
-		Model:     e.openRouterModel,
+func (e *Engine) summarizeViaAI(ctx context.Context, doc Document) (string, error) {
+	requestBody := chatCompletionRequest{
+		Model:     e.model,
 		MaxTokens: 512,
-		Messages: []openRouterChatMessage{
+		Messages: []chatMessage{
 			{Role: "system", Content: "You are a graduate-level English professor writing a short companion note for a daily text. Analyze only the source entry supplied by the user. Never invent or import text, names, scenes, facts, or context from another work. Return one short paragraph of plain text. Explain literary meaning and old-fashioned or poetic language for an educated non-specialist. Preserve intelligence and educational value; clarify and contextualize rather than repeat the source. Include an obvious useful lesson or fact only when directly relevant. Do not use quotation marks, headings, bullets, metadata, or a preamble. Keep it short, lively, and suitable for a large chat room."},
-			{Role: "user", Content: openRouterPrompt(doc)},
+			{Role: "user", Content: aiPrompt(doc)},
 		},
 	}
-	var response openRouterChatCompletionResponse
-	if _, err := e.openRouterRequest(ctx, requestBody, &response); err != nil {
-		return "", fmt.Errorf("model %s: %w", e.openRouterModel, err)
+	var response chatCompletionResponse
+	if _, err := e.aiRequest(ctx, requestBody, &response); err != nil {
+		return "", fmt.Errorf("model %s: %w", e.model, err)
 	}
 	if len(response.Choices) == 0 {
-		return "", fmt.Errorf("model %s: openrouter response did not include choices", e.openRouterModel)
+		return "", fmt.Errorf("model %s: AI response did not include choices", e.model)
 	}
 	summary := strings.TrimSpace(response.Choices[0].Message.Content)
 	summary = strings.Trim(summary, "\"`")
 	if summary == "" {
-		return "", fmt.Errorf("model %s: openrouter response was empty", e.openRouterModel)
+		return "", fmt.Errorf("model %s: AI response was empty", e.model)
 	}
 	return summary, nil
 }
 
-func openRouterPrompt(doc Document) string {
+func aiPrompt(doc Document) string {
 	fields := cloneStrings(doc.Fields)
 	if fields == nil {
 		fields = map[string]string{}
@@ -587,39 +588,39 @@ func openRouterPrompt(doc Document) string {
 	return "Write the companion summary for this Text A Day entry. Follow all instructions exactly and use only the source data between the delimiters.\n\n--- SOURCE ENTRY ---\n" + string(data) + "\n--- END SOURCE ENTRY ---"
 }
 
-func (e *Engine) openRouterRequest(ctx context.Context, payload any, out any) (*http.Response, error) {
+func (e *Engine) aiRequest(ctx context.Context, payload any, out any) (*http.Response, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	requestHash := sha256.Sum256(append([]byte(e.openRouterBaseURL+"\x00"+e.openRouterAPIKey+"\x00"), body...))
+	requestHash := sha256.Sum256(append([]byte(e.apiURL+"\x00"+e.apiKey+"\x00"), body...))
 	requestKey := fmt.Sprintf("llm:%x", requestHash[:])
 	if blocked, blockErr := e.webRequestBlocked(ctx, requestKey); blockErr != nil {
 		return nil, blockErr
 	} else if blocked {
-		return nil, errors.New("OpenRouter request is in failure backoff")
+		return nil, errors.New("AI request is in failure backoff")
 	}
 	var cachedResponse string
 	if cacheErr := e.db.QueryRowContext(ctx, `select response from llm_cache where request_key = ?`, requestKey).Scan(&cachedResponse); cacheErr == nil {
 		if err := json.Unmarshal([]byte(cachedResponse), out); err != nil {
-			return nil, fmt.Errorf("decode cached OpenRouter response: %w", err)
+			return nil, fmt.Errorf("decode cached AI response: %w", err)
 		}
 		return nil, nil
 	} else if !errors.Is(cacheErr, sql.ErrNoRows) {
 		return nil, cacheErr
 	}
 	var lastErr error
-	for attempt := 1; attempt <= openRouterMaxAttempts; attempt++ {
+	for attempt := 1; attempt <= aiMaxAttempts; attempt++ {
 		if attempt > 1 {
-			if err := waitForOpenRouterRetry(ctx, attempt); err != nil {
+			if err := waitForAIRetry(ctx, attempt); err != nil {
 				return nil, err
 			}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.openRouterBaseURL+"/chat/completions", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.apiURL+"/chat/completions", bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+e.openRouterAPIKey)
+		req.Header.Set("Authorization", "Bearer "+e.apiKey)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("HTTP-Referer", "https://github.com/textaday/textaday")
 		req.Header.Set("X-Title", "textaday")
@@ -632,11 +633,11 @@ func (e *Engine) openRouterRequest(ctx context.Context, payload any, out any) (*
 			status := resp.StatusCode
 			message, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
-			lastErr = fmt.Errorf("openrouter chat completion: %s: %s", resp.Status, strings.TrimSpace(string(message)))
+			lastErr = fmt.Errorf("AI chat completion: %s: %s", resp.Status, strings.TrimSpace(string(message)))
 			if readErr != nil {
 				lastErr = fmt.Errorf("%w (reading error body: %v)", lastErr, readErr)
 			}
-			if !retryableOpenRouterStatus(status) {
+			if !retryableAIStatus(status) {
 				_ = e.recordWebFailure(ctx, requestKey)
 				return nil, lastErr
 			}
@@ -653,21 +654,21 @@ func (e *Engine) openRouterRequest(ctx context.Context, payload any, out any) (*
 				_ = e.clearWebFailure(ctx, requestKey)
 				return resp, nil
 			}
-			lastErr = fmt.Errorf("decode openrouter response: %w", decodeErr)
+			lastErr = fmt.Errorf("decode AI response: %w", decodeErr)
 		} else {
-			lastErr = fmt.Errorf("read openrouter response: %w", readErr)
+			lastErr = fmt.Errorf("read AI response: %w", readErr)
 		}
 	}
 	_ = e.recordWebFailure(ctx, requestKey)
 	return nil, lastErr
 }
 
-func retryableOpenRouterStatus(status int) bool {
+func retryableAIStatus(status int) bool {
 	return status == http.StatusRequestTimeout || status == http.StatusTooEarly || status == http.StatusTooManyRequests || status >= 500
 }
 
-func waitForOpenRouterRetry(ctx context.Context, attempt int) error {
-	delay := openRouterRetryDelay * time.Duration(1<<(attempt-2))
+func waitForAIRetry(ctx context.Context, attempt int) error {
+	delay := aiRetryDelay * time.Duration(1<<(attempt-2))
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {

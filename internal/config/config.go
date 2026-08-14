@@ -15,25 +15,25 @@ import (
 const defaultDictionaryURL = "https://github.com/caarmen/poet-assistant/raw/48b9991fcb23c3b0e324198bf42e6d16d2b8fc88/app/src/main/assets/poet_assistant.db"
 
 type Config struct {
-	DataDir                   string             `json:"data_dir"`
-	Timezone                  string             `json:"timezone"`
-	ManagementRoom            string             `json:"management_room"`
-	SharedSpaceName           string             `json:"shared_space_name"`
-	SharedSpaceDisplayName    string             `json:"shared_space_display_name"`
-	DefaultDailyTime          string             `json:"default_daily_time"`
-	MatrixHomeserver          string             `json:"matrix_homeserver"`
-	MatrixAccessToken         string             `json:"matrix_access_token"`
-	MatrixUserID              string             `json:"matrix_user_id"`
-	MatrixCryptoPickleKey     string             `json:"matrix_crypto_pickle_key"`
-	MatrixPublicAdminUserIDs  []string           `json:"matrix_public_admin_user_ids,omitempty"`
-	TextADayOpenRouterAPIKey  string             `json:"text_a_day_openrouter_api_key,omitempty"`
-	TextADayOpenRouterModel   string             `json:"text_a_day_openrouter_model,omitempty"`
-	TextADayOpenRouterBaseURL string             `json:"text_a_day_openrouter_base_url,omitempty"`
-	QuoteOpenRouterAPIKey     string             `json:"quote_openrouter_api_key,omitempty"`
-	QuoteOpenRouterModel      string             `json:"quote_openrouter_model,omitempty"`
-	QuoteOpenRouterFallback   string             `json:"quote_openrouter_fallback_model,omitempty"`
-	QuoteOpenRouterBaseURL    string             `json:"quote_openrouter_base_url,omitempty"`
-	Streams                   []model.StreamSpec `json:"streams"`
+	DataDir                  string             `json:"data_dir"`
+	Timezone                 string             `json:"timezone"`
+	ManagementRoom           string             `json:"management_room"`
+	SharedSpaceName          string             `json:"shared_space_name"`
+	SharedSpaceDisplayName   string             `json:"shared_space_display_name"`
+	DefaultDailyTime         string             `json:"default_daily_time"`
+	MatrixHomeserver         string             `json:"matrix_homeserver"`
+	MatrixAccessToken        string             `json:"matrix_access_token"`
+	MatrixUserID             string             `json:"matrix_user_id"`
+	MatrixCryptoPickleKey    string             `json:"matrix_crypto_pickle_key"`
+	MatrixPublicAdminUserIDs []string           `json:"matrix_public_admin_user_ids,omitempty"`
+	TextADayAIAPIKey         string             `json:"text_a_day_ai_api_key,omitempty"`
+	TextADayAIModel          string             `json:"text_a_day_ai_model,omitempty"`
+	TextADayAIURL            string             `json:"text_a_day_ai_url,omitempty"`
+	QuoteAIAPIKey            string             `json:"quote_ai_api_key,omitempty"`
+	QuoteAIModel             string             `json:"quote_ai_model,omitempty"`
+	QuoteAIFallback          string             `json:"quote_ai_fallback_model,omitempty"`
+	QuoteAIURL               string             `json:"quote_ai_url,omitempty"`
+	Streams                  []model.StreamSpec `json:"streams"`
 }
 
 func Default() Config {

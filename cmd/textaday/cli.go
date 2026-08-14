@@ -16,7 +16,7 @@ var rootCommands = []struct {
 	{name: "completion", summary: "print a shell completion script"},
 	{name: "next", summary: "preview the next item for a stream"},
 	{name: "streams", summary: "list configured streams"},
-	{name: "health", summary: "check configured OpenRouter services"},
+	{name: "health", summary: "check configured AI-compatible services"},
 	{name: "text-a-day", summary: "inspect or refresh the legacy text-a-day feed"},
 }
 
