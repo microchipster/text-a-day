@@ -91,10 +91,6 @@ func (s *Service) quoteJudgeSettings() (string, string, []string) {
 	if model != "" {
 		models = append(models, model)
 	}
-	fallback := strings.TrimSpace(s.config.QuoteOpenRouterFallback)
-	if fallback != "" && (len(models) == 0 || fallback != models[0]) {
-		models = append(models, fallback)
-	}
 	return apiKey, baseURL, models
 }
 

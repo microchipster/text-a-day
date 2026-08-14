@@ -157,7 +157,7 @@ func TestPinnedRoomIDIsPersistedAndUsed(t *testing.T) {
 	}
 }
 
-func TestRunStreamSkipsRejectedQuoteAndFallsBack(t *testing.T) {
+func TestRunStreamFailsWhenAllQuotesAreRejected(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	quotePath := filepath.Join(t.TempDir(), "quotes.csv")
 	if err := os.WriteFile(quotePath, []byte("id,quote,author\nq1,\"A bad quote.\",\"Bad Author\"\n"), 0o644); err != nil {
@@ -176,7 +176,6 @@ func TestRunStreamSkipsRejectedQuoteAndFallsBack(t *testing.T) {
 	cfg.DataDir = t.TempDir()
 	cfg.QuoteOpenRouterAPIKey = "quote-key"
 	cfg.QuoteOpenRouterModel = "test-model"
-	cfg.QuoteOpenRouterFallback = "openrouter/free"
 	cfg.QuoteOpenRouterBaseURL = server.URL + "/api/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "quote-of-the-day",
@@ -209,31 +208,18 @@ func TestRunStreamSkipsRejectedQuoteAndFallsBack(t *testing.T) {
 		t.Fatalf("seed fallback selection: %v", err)
 	}
 	now := time.Date(2026, 8, 12, 9, 15, 0, 0, time.UTC)
-	result, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], now)
-	if err != nil {
-		t.Fatalf("run stream: %v", err)
+	if _, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], now); err == nil || !strings.Contains(err.Error(), "all quote candidates were rejected") {
+		t.Fatalf("expected clear quote rejection error, got %v", err)
 	}
-	if !strings.Contains(result, "fallback warning") {
-		t.Fatalf("expected fallback warning, got %q", result)
-	}
-	if len(memory.Posts) != 1 {
-		t.Fatalf("expected 1 posted message, got %d", len(memory.Posts))
-	}
-	if got := memory.Posts[0].ItemID; got != "old-1" {
-		t.Fatalf("expected fallback item old-1, got %q", got)
-	}
-	if got := memory.Posts[0].Messages; len(got) == 0 || !strings.Contains(got[0], "rejected by AI") {
-		t.Fatalf("unexpected fallback warning: %#v", got)
-	}
-	if !strings.Contains(strings.Join(memory.Posts[0].Messages, "\n\n"), "📅 ") {
-		t.Fatalf("quote fallback missing daily header: %#v", memory.Posts[0].Messages)
+	if len(memory.Posts) != 0 {
+		t.Fatalf("expected no post after quote rejection, got %d", len(memory.Posts))
 	}
 	if !service.store.NeverShow("q1") {
 		t.Fatalf("expected rejected quote to be marked never-show")
 	}
 }
 
-func TestRunStreamContinuesWhenQuoteJudgeIsUnavailable(t *testing.T) {
+func TestRunStreamFailsWhenQuoteJudgeIsUnavailable(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	quotePath := filepath.Join(t.TempDir(), "quotes.csv")
 	if err := os.WriteFile(quotePath, []byte("id,quote,author\nq1,\"A fine quote.\",\"Good Author\"\n"), 0o644); err != nil {
@@ -252,7 +238,6 @@ func TestRunStreamContinuesWhenQuoteJudgeIsUnavailable(t *testing.T) {
 	cfg.DataDir = t.TempDir()
 	cfg.QuoteOpenRouterAPIKey = "quote-key"
 	cfg.QuoteOpenRouterModel = "test-model"
-	cfg.QuoteOpenRouterFallback = "openrouter/free"
 	cfg.QuoteOpenRouterBaseURL = server.URL + "/api/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "quote-of-the-day",
@@ -282,47 +267,14 @@ func TestRunStreamContinuesWhenQuoteJudgeIsUnavailable(t *testing.T) {
 		t.Fatalf("expected memory poster, got %T", service.poster)
 	}
 	now := time.Date(2026, 8, 12, 9, 15, 0, 0, time.UTC)
-	result, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], now)
-	if err != nil {
-		t.Fatalf("run stream: %v", err)
+	if _, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], now); err == nil || !strings.Contains(err.Error(), "judge quote") {
+		t.Fatalf("expected clear judge error, got %v", err)
 	}
-	if len(memory.Posts) != 1 {
-		t.Fatalf("expected 1 posted message, got %d", len(memory.Posts))
-	}
-	if got := memory.Posts[0].Title; got != "Good Author" {
-		t.Fatalf("expected quote candidate to post, got title %q", got)
+	if len(memory.Posts) != 0 {
+		t.Fatalf("expected no post after judge failure, got %d", len(memory.Posts))
 	}
 	if service.store.NeverShow("q1") {
 		t.Fatalf("did not expect judge outage to mark quote never-show")
-	}
-	posted := strings.Join(memory.Posts[0].Messages, "\n\n")
-	if !strings.Contains(posted, "📅 ") {
-		t.Fatalf("quote missing daily header: %+v", memory.Posts[0])
-	}
-	if strings.Contains(strings.SplitN(posted, "\n\n", 2)[1], "Good Author\n\n") {
-		t.Fatalf("quote author appeared at top: %s", posted)
-	}
-	if !strings.Contains(posted, "— Good Author") {
-		t.Fatalf("quote author missing from bottom: %s", posted)
-	}
-	if _, err := service.RepeatStream(context.Background(), "quote-of-the-day", now.AddDate(0, 0, 1)); err != nil {
-		t.Fatalf("repeat quote-of-the-day: %v", err)
-	}
-	if len(memory.Posts) != 2 {
-		t.Fatalf("expected repeated quote post, got %d", len(memory.Posts))
-	}
-	repeated := strings.Join(memory.Posts[1].Messages, "\n\n")
-	if !strings.Contains(repeated, "📅 Thursday · 13 August 2026") {
-		t.Fatalf("repeat quote missing current daily header: %s", repeated)
-	}
-	if strings.HasPrefix(strings.SplitN(repeated, "\n\n", 2)[1], "Good Author") {
-		t.Fatalf("repeat quote author appeared at top: %s", repeated)
-	}
-	if !strings.Contains(repeated, "— Good Author") {
-		t.Fatalf("repeat quote lost bottom attribution: %s", repeated)
-	}
-	if !strings.Contains(result, "posted quote-of-the-day") {
-		t.Fatalf("unexpected result: %q", result)
 	}
 }
 
@@ -404,7 +356,7 @@ func TestPreviewStreamBoostsWordSentence(t *testing.T) {
 	}
 }
 
-func TestRunStreamKeepsOriginalWordSentenceWhenBoostUnavailable(t *testing.T) {
+func TestRunStreamFailsWhenWordBoostIsUnavailable(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	dir := t.TempDir()
 	corpusPath := filepath.Join(dir, "words.csv")
@@ -445,17 +397,11 @@ func TestRunStreamKeepsOriginalWordSentenceWhenBoostUnavailable(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected memory poster, got %T", service.poster)
 	}
-	if _, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], time.Now().UTC()); err != nil {
-		t.Fatalf("run stream: %v", err)
+	if _, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], time.Now().UTC()); err == nil || !strings.Contains(err.Error(), "word sentence boost") {
+		t.Fatalf("expected clear word boost error, got %v", err)
 	}
-	if len(memory.Posts) != 1 {
-		t.Fatalf("expected 1 post, got %d", len(memory.Posts))
-	}
-	if got := memory.Posts[0].Body; !strings.Contains(got, "an awareness of the lives of others") || !strings.Contains(got, "The train carried a hush of strangers.") {
-		t.Fatalf("expected original word sentence to remain, got %q", got)
-	}
-	if _, ok := memory.Posts[0].Metadata["sentence_original"]; ok {
-		t.Fatalf("did not expect original sentence marker when boost fails")
+	if len(memory.Posts) != 0 {
+		t.Fatalf("expected no post after word boost failure, got %d", len(memory.Posts))
 	}
 }
 
@@ -677,6 +623,55 @@ func TestRepeatWordRefreshesDictionaryMetadata(t *testing.T) {
 		if !strings.Contains(posted, want) {
 			t.Fatalf("repeat did not refresh dictionary metadata %q:\n%s", want, posted)
 		}
+	}
+}
+
+func TestWordSourceFailsForHostOnlyDataPaths(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "textaday.json")
+	dataDir := t.TempDir()
+	corpusPath := filepath.Join(t.TempDir(), "words.csv")
+	if err := os.WriteFile(corpusPath, []byte("1,ameliorate,to make better,Good habits ameliorate rough days.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "dictionary.json"), []byte(`{
+  "ameliorate":{"definition":"to improve something harmful or unsatisfactory","synonyms":["improve","better"],"antonyms":["worsen"]},
+  "luminous":{"definition":"full of light"},
+  "wistful":{"definition":"showing gentle sadness"}
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "rhymes.json"), []byte(`{"ameliorate":["accelerate","celebrate"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.DataDir = dataDir
+	cfg.Streams = []model.StreamSpec{{
+		ID:       "word-of-the-day",
+		Name:     "Word of the Day",
+		Kind:     model.StreamKindPublic,
+		Room:     model.RoomSpec{Name: "Word of the Day"},
+		Schedule: model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
+		Source: model.SourceSpec{
+			Kind:           "vocab_csv",
+			Path:           corpusPath,
+			DictionaryPath: "/matrix/text-a-day/data/dictionary.json",
+			RhymePath:      "/matrix/text-a-day/data/rhymes.json",
+		},
+		Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 3},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatal(err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := service.sourceFor(service.ConfiguredStreams()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := source.Candidates(context.Background(), model.StreamState{}); err == nil || !strings.Contains(err.Error(), "dictionary") {
+		t.Fatalf("expected configured host-only path error, got %v", err)
 	}
 }
 

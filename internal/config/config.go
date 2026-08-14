@@ -31,7 +31,6 @@ type Config struct {
 	TextADayOpenRouterBaseURL string             `json:"text_a_day_openrouter_base_url,omitempty"`
 	QuoteOpenRouterAPIKey     string             `json:"quote_openrouter_api_key,omitempty"`
 	QuoteOpenRouterModel      string             `json:"quote_openrouter_model,omitempty"`
-	QuoteOpenRouterFallback   string             `json:"quote_openrouter_fallback_model,omitempty"`
 	QuoteOpenRouterBaseURL    string             `json:"quote_openrouter_base_url,omitempty"`
 	Streams                   []model.StreamSpec `json:"streams"`
 }

@@ -28,7 +28,6 @@ const DefaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
 
 const summaryPromptVersion = 2
 const textADayHeaderWidth = 42
-const unavailableSummary = "AI summary unavailable."
 const openRouterMaxAttempts = 3
 const openRouterRetryDelay = 250 * time.Millisecond
 
@@ -345,9 +344,6 @@ func (e *Engine) Clear(ctx context.Context) error {
 }
 
 func (e *Engine) Render(doc Document) Rendered {
-	if strings.TrimSpace(doc.Summary) == "" {
-		doc.Summary = unavailableSummary
-	}
 	messages := renderMessages(doc)
 	doc.Messages = append([]string(nil), messages...)
 	doc.Cache.Title = doc.Fields["title"]
@@ -503,21 +499,14 @@ func (e *Engine) finalizeDocument(ctx context.Context, doc *Document) error {
 	if doc == nil {
 		return nil
 	}
-	if strings.TrimSpace(doc.Summary) != "" && doc.Summary != unavailableSummary && doc.SummaryPromptVersion == summaryPromptVersion {
+	if strings.TrimSpace(doc.Summary) != "" && doc.SummaryPromptVersion == summaryPromptVersion {
 		return nil
 	}
 	summary, err := e.generateSummary(ctx, *doc)
 	if err != nil {
-		if errors.Is(err, errOpenRouterAPIKeyRequired) {
-			return err
-		}
-		if e.logger != nil {
-			e.logger.Printf("text-a-day summary unavailable: %v", err)
-		}
-		doc.Summary = unavailableSummary
-	} else {
-		doc.Summary = summary
+		return fmt.Errorf("generate Text A Day summary: %w", err)
 	}
+	doc.Summary = summary
 	doc.SummaryPromptVersion = summaryPromptVersion
 	doc.Cache.Summary = doc.Summary
 	return nil

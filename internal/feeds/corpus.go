@@ -6,7 +6,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
-	"log"
 	"math"
 	"path/filepath"
 	"sort"
@@ -40,18 +39,30 @@ func (c *CorpusSource) Candidates(ctx context.Context, state model.StreamState) 
 	}
 	raw, err := readSourceBytes(ctx, path)
 	if err != nil {
-		return nil, state, err
+		return nil, state, fmt.Errorf("read %s source %q: %w", c.Spec.Kind, path, err)
 	}
 	reader := csv.NewReader(strings.NewReader(string(raw)))
 	reader.FieldsPerRecord = -1
 	records, err := reader.ReadAll()
 	if err != nil {
-		return nil, state, err
+		return nil, state, fmt.Errorf("parse %s source %q: %w", c.Spec.Kind, path, err)
 	}
-	skipWords := loadSkipWords(ctx, c.Spec.KnownWordsPath, c.Spec.ExcludedPath)
-	histogram := loadWordHistogram(ctx, c.Spec.HistogramPath)
-	dictionary := loadWordEnrichment(ctx, c.Spec.DictionaryPath)
-	rhymes := loadWordRhymes(ctx, c.Spec.RhymePath)
+	skipWords, err := loadSkipWords(ctx, c.Spec.KnownWordsPath, c.Spec.ExcludedPath)
+	if err != nil {
+		return nil, state, fmt.Errorf("load skip-word files: %w", err)
+	}
+	histogram, err := loadWordHistogram(ctx, c.Spec.HistogramPath)
+	if err != nil {
+		return nil, state, fmt.Errorf("load word histogram: %w", err)
+	}
+	dictionary, err := loadWordEnrichment(ctx, c.Spec.DictionaryPath)
+	if err != nil {
+		return nil, state, fmt.Errorf("load word dictionary: %w", err)
+	}
+	rhymes, err := loadWordRhymes(ctx, c.Spec.RhymePath)
+	if err != nil {
+		return nil, state, fmt.Errorf("load word rhymes: %w", err)
+	}
 	isVocabulary := NormalizeKind(c.Spec.Kind) == "vocab_csv" || NormalizeKind(c.Spec.Kind) == "vocab"
 	items := make([]model.Candidate, 0, len(records))
 	seenWords := make(map[string]struct{}, len(records))
@@ -169,68 +180,63 @@ func nonEmpty(values []string) []string {
 	return result
 }
 
-func loadWordEnrichment(ctx context.Context, path string) map[string]wordEnrichment {
+func loadWordEnrichment(ctx context.Context, path string) (map[string]wordEnrichment, error) {
 	result := map[string]wordEnrichment{}
 	if path == "" {
-		return result
+		return result, nil
 	}
 	resolved, err := resolveSourcePath(ctx, path)
 	if err != nil {
-		log.Printf("textaday: cannot resolve dictionary source %q: %v", path, err)
-		return result
+		return nil, fmt.Errorf("resolve %q: %w", path, err)
 	}
 	if strings.HasSuffix(strings.ToLower(resolved), ".db") || strings.HasSuffix(strings.ToLower(resolved), ".sqlite") {
 		return loadSQLiteWordEnrichment(resolved)
 	}
-	raw, err := readSourceBytes(ctx, path)
+	raw, err := readSourceBytes(ctx, resolved)
 	if err != nil {
-		log.Printf("textaday: cannot read dictionary source %q: %v", path, err)
-		return result
+		return nil, fmt.Errorf("read %q: %w", path, err)
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		log.Printf("textaday: cannot parse dictionary source %q: %v", path, err)
-		return map[string]wordEnrichment{}
+		return nil, fmt.Errorf("parse %q: %w", path, err)
 	}
 	normalized := map[string]wordEnrichment{}
 	for word, entry := range result {
 		normalized[normalizeWord(word)] = entry
 	}
-	return normalized
+	return normalized, nil
 }
 
-func loadSQLiteWordEnrichment(path string) map[string]wordEnrichment {
+func loadSQLiteWordEnrichment(path string) (map[string]wordEnrichment, error) {
 	result := map[string]wordEnrichment{}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
-		log.Printf("textaday: cannot open dictionary database %q: %v", path, err)
-		return result
+		return nil, fmt.Errorf("open %q: %w", path, err)
 	}
 	defer db.Close()
 	rows, err := db.Query(`SELECT word, definition FROM dictionary WHERE word <> ''`)
 	if err != nil {
-		log.Printf("textaday: dictionary database %q has no readable dictionary table: %v", path, err)
-		return result
+		return nil, fmt.Errorf("read dictionary table in %q: %w", path, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var word, definition string
-		if rows.Scan(&word, &definition) != nil {
-			continue
+		if err := rows.Scan(&word, &definition); err != nil {
+			return nil, fmt.Errorf("scan dictionary table in %q: %w", path, err)
 		}
 		entry := result[normalizeWord(word)]
 		entry.Definition = strings.TrimSpace(strings.Join(nonEmpty([]string{entry.Definition, definition}), "; "))
 		result[normalizeWord(word)] = entry
 	}
 	if err := rows.Err(); err != nil {
-		log.Printf("textaday: reading dictionary table %q failed: %v", path, err)
+		return nil, fmt.Errorf("iterate dictionary table in %q: %w", path, err)
 	}
 	thesaurus, err := db.Query(`SELECT word, synonyms, antonyms FROM thesaurus WHERE word <> ''`)
 	if err == nil {
 		defer thesaurus.Close()
 		for thesaurus.Next() {
 			var word, synonyms, antonyms string
-			if thesaurus.Scan(&word, &synonyms, &antonyms) != nil {
-				continue
+			if err := thesaurus.Scan(&word, &synonyms, &antonyms); err != nil {
+				return nil, fmt.Errorf("scan thesaurus table in %q: %w", path, err)
 			}
 			key := normalizeWord(word)
 			entry := result[key]
@@ -239,12 +245,12 @@ func loadSQLiteWordEnrichment(path string) map[string]wordEnrichment {
 			result[key] = entry
 		}
 		if err := thesaurus.Err(); err != nil {
-			log.Printf("textaday: reading thesaurus table %q failed: %v", path, err)
+			return nil, fmt.Errorf("iterate thesaurus table in %q: %w", path, err)
 		}
 	} else {
-		log.Printf("textaday: dictionary database %q has no readable thesaurus table: %v", path, err)
+		return nil, fmt.Errorf("read thesaurus table in %q: %w", path, err)
 	}
-	return result
+	return result, nil
 }
 
 func splitList(value string) []string {
@@ -269,41 +275,37 @@ func appendUnique(values []string, additions ...string) []string {
 	return values
 }
 
-func loadWordRhymes(ctx context.Context, path string) map[string][]string {
+func loadWordRhymes(ctx context.Context, path string) (map[string][]string, error) {
 	result := map[string][]string{}
 	if path == "" {
-		return result
+		return result, nil
 	}
 	resolved, err := resolveSourcePath(ctx, path)
 	if err != nil {
-		log.Printf("textaday: cannot resolve rhyme source %q: %v", path, err)
-		return result
+		return nil, fmt.Errorf("resolve %q: %w", path, err)
 	}
 	if strings.HasSuffix(strings.ToLower(resolved), ".db") || strings.HasSuffix(strings.ToLower(resolved), ".sqlite") {
 		return loadSQLiteWordRhymes(resolved)
 	}
-	raw, err := readSourceBytes(ctx, path)
+	raw, err := readSourceBytes(ctx, resolved)
 	if err != nil {
-		log.Printf("textaday: cannot read rhyme source %q: %v", path, err)
-		return result
+		return nil, fmt.Errorf("read %q: %w", path, err)
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		log.Printf("textaday: cannot parse rhyme source %q: %v", path, err)
-		return map[string][]string{}
+		return nil, fmt.Errorf("parse %q: %w", path, err)
 	}
 	normalized := map[string][]string{}
 	for word, values := range result {
 		normalized[normalizeWord(word)] = values
 	}
-	return normalized
+	return normalized, nil
 }
 
-func loadSQLiteWordRhymes(path string) map[string][]string {
+func loadSQLiteWordRhymes(path string) (map[string][]string, error) {
 	result := map[string][]string{}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
-		log.Printf("textaday: cannot open rhyme database %q: %v", path, err)
-		return result
+		return nil, fmt.Errorf("open %q: %w", path, err)
 	}
 	defer db.Close()
 	groups := [4]map[string][]string{
@@ -317,34 +319,19 @@ func loadSQLiteWordRhymes(path string) map[string][]string {
 		FROM word_variants
 		WHERE has_definition = 1
 		  AND (last_syllable <> '' OR last_two_syllables <> '' OR last_three_syllables <> '')`)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var word, stress, last, lastTwo, lastThree string
-			if rows.Scan(&word, &stress, &last, &lastTwo, &lastThree) == nil {
-				addRhymeVariant(groups[:], word, stress, last, lastTwo, lastThree)
-			}
+	if err != nil {
+		return nil, fmt.Errorf("read rhyme variants in %q: %w", path, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var word, stress, last, lastTwo, lastThree string
+		if err := rows.Scan(&word, &stress, &last, &lastTwo, &lastThree); err != nil {
+			return nil, fmt.Errorf("scan rhyme variants in %q: %w", path, err)
 		}
-		if err := rows.Err(); err != nil {
-			log.Printf("textaday: reading rhyme variants %q failed: %v", path, err)
-		}
-	} else {
-		// Keep accepting small databases used by older integrations and tests.
-		rows, err = db.Query(`SELECT word, last_two_syllables FROM word_variants WHERE last_two_syllables <> ''`)
-		if err != nil {
-			log.Printf("textaday: dictionary database %q has no readable rhyme table: %v", path, err)
-			return result
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var word, signature string
-			if rows.Scan(&word, &signature) == nil {
-				addRhymeGroupWords(groups[2], word, signature)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			log.Printf("textaday: reading legacy rhyme variants %q failed: %v", path, err)
-		}
+		addRhymeVariant(groups[:], word, stress, last, lastTwo, lastThree)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate rhyme variants in %q: %w", path, err)
 	}
 	for _, group := range groups {
 		groupKeys := make([]string, 0, len(group))
@@ -364,7 +351,7 @@ func loadSQLiteWordRhymes(path string) map[string][]string {
 			}
 		}
 	}
-	return result
+	return result, nil
 }
 
 func addRhymeVariant(groups []map[string][]string, word, stress, last, lastTwo, lastThree string) {
@@ -422,14 +409,14 @@ func wordUtilityWeight(candidate model.Candidate) float64 {
 	return score / 4
 }
 
-func loadWordHistogram(ctx context.Context, path string) map[string]float64 {
+func loadWordHistogram(ctx context.Context, path string) (map[string]float64, error) {
 	result := map[string]float64{}
 	if path == "" {
-		return result
+		return result, nil
 	}
 	raw, err := readSourceBytes(ctx, path)
 	if err != nil {
-		return result
+		return nil, fmt.Errorf("read %q: %w", path, err)
 	}
 	if strings.HasSuffix(strings.ToLower(path), ".json") {
 		var object map[string]float64
@@ -437,38 +424,40 @@ func loadWordHistogram(ctx context.Context, path string) map[string]float64 {
 			for word, count := range object {
 				result[normalizeWord(word)] = count
 			}
-			return result
+			return result, nil
 		}
 		var records []struct {
 			Word  string  `json:"word"`
 			Count float64 `json:"count"`
 		}
-		if json.Unmarshal(raw, &records) == nil {
-			for _, record := range records {
-				result[normalizeWord(record.Word)] = record.Count
-			}
+		if err := json.Unmarshal(raw, &records); err != nil {
+			return nil, fmt.Errorf("parse %q as histogram: %w", path, err)
 		}
-		return result
+		for _, record := range records {
+			result[normalizeWord(record.Word)] = record.Count
+		}
+		return result, nil
 	}
 	reader := csv.NewReader(strings.NewReader(string(raw)))
 	reader.FieldsPerRecord = -1
 	records, err := reader.ReadAll()
 	if err != nil {
-		return result
+		return nil, fmt.Errorf("parse %q as histogram: %w", path, err)
 	}
 	for index, record := range records {
 		if len(record) < 2 {
-			continue
+			return nil, fmt.Errorf("parse %q as histogram: row %d has fewer than two fields", path, index+1)
 		}
 		if index == 0 && strings.EqualFold(strings.TrimSpace(record[0]), "word") {
 			continue
 		}
 		count, err := strconv.ParseFloat(strings.TrimSpace(record[1]), 64)
-		if err == nil {
-			result[normalizeWord(record[0])] = count
+		if err != nil {
+			return nil, fmt.Errorf("parse %q as histogram: row %d count: %w", path, index+1, err)
 		}
+		result[normalizeWord(record[0])] = count
 	}
-	return result
+	return result, nil
 }
 
 func (c *CorpusSource) recordToCandidate(index int, record []string) model.Candidate {
@@ -500,7 +489,7 @@ func field(record []string, idx int) string {
 	return strings.TrimSpace(record[idx])
 }
 
-func loadSkipWords(ctx context.Context, paths ...string) map[string]struct{} {
+func loadSkipWords(ctx context.Context, paths ...string) (map[string]struct{}, error) {
 	set := map[string]struct{}{}
 	for _, path := range paths {
 		if path == "" {
@@ -508,7 +497,7 @@ func loadSkipWords(ctx context.Context, paths ...string) map[string]struct{} {
 		}
 		data, err := readSourceBytes(ctx, path)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("read %q: %w", path, err)
 		}
 		for _, line := range strings.Split(string(data), "\n") {
 			word := normalizeWord(line)
@@ -518,7 +507,7 @@ func loadSkipWords(ctx context.Context, paths ...string) map[string]struct{} {
 			set[word] = struct{}{}
 		}
 	}
-	return set
+	return set, nil
 }
 
 func shouldSkipCorpusCandidate(candidate model.Candidate, skipWords map[string]struct{}, kind string) bool {

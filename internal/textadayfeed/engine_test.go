@@ -182,7 +182,7 @@ func TestEngineRequiresOpenRouterAPIKey(t *testing.T) {
 	}
 }
 
-func TestEngineUsesUnavailableSummaryWhenOpenRouterFails(t *testing.T) {
+func TestEngineFailsWhenOpenRouterSummaryFails(t *testing.T) {
 	completionCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -204,20 +204,11 @@ func TestEngineUsesUnavailableSummaryWhenOpenRouterFails(t *testing.T) {
 	defer engine.Close()
 
 	day := time.Date(2026, 7, 6, 0, 0, 0, 0, time.UTC)
-	result, err := engine.Inspect(context.Background(), day)
-	if err != nil {
-		t.Fatalf("inspect with unavailable OpenRouter: %v", err)
+	if _, err := engine.Inspect(context.Background(), day); err == nil || !strings.Contains(err.Error(), "generate Text A Day summary") {
+		t.Fatalf("expected summary error, got %v", err)
 	}
-	last := result.Messages[len(result.Messages)-1]
-	if !strings.Contains(last, unavailableSummary) {
-		t.Fatalf("missing unavailable summary: %q", last)
-	}
-	if strings.Contains(last, "Example Title") {
-		t.Fatalf("used local summary fallback: %q", last)
-	}
-
-	if _, err := engine.Inspect(context.Background(), day); err != nil {
-		t.Fatalf("second inspect: %v", err)
+	if _, err := engine.Inspect(context.Background(), day); err == nil || !strings.Contains(err.Error(), "failure backoff") {
+		t.Fatalf("expected summary backoff error, got %v", err)
 	}
 	if completionCalls != openRouterMaxAttempts {
 		t.Fatalf("expected failed request to enter backoff, got %d completion calls", completionCalls)

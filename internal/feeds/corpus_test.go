@@ -124,7 +124,7 @@ func TestWordNetSQLiteDatabaseLoadsDictionaryEntries(t *testing.T) {
 	if _, err := db.Exec(`create table thesaurus(word text, synonyms text, antonyms text)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`create table word_variants(word text, last_syllable text, last_two_syllables text, last_three_syllables text, has_definition integer)`); err != nil {
+	if _, err := db.Exec(`create table word_variants(word text, stress_syllables text, last_syllable text, last_two_syllables text, last_three_syllables text, has_definition integer)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`insert into dictionary(word, definition) values ('serendipity', 'happy accident')`); err != nil {
@@ -133,7 +133,7 @@ func TestWordNetSQLiteDatabaseLoadsDictionaryEntries(t *testing.T) {
 	if _, err := db.Exec(`insert into thesaurus(word, synonyms, antonyms) values ('serendipity', 'fluke, chance', 'misfortune')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`insert into word_variants(word, last_syllable, last_two_syllables, last_three_syllables, has_definition) values ('serendipity', 'ITY', 'IPITY', 'DIPITY', 1), ('chance', 'ANCE', 'IPITY', 'DIPITY', 1)`); err != nil {
+	if _, err := db.Exec(`insert into word_variants(word, stress_syllables, last_syllable, last_two_syllables, last_three_syllables, has_definition) values ('serendipity', '', 'ITY', 'IPITY', 'DIPITY', 1), ('chance', '', 'ANCE', 'IPITY', 'DIPITY', 1)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

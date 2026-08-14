@@ -229,7 +229,7 @@ func (s *Service) Run(ctx context.Context) error {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	if _, err := s.RunDue(ctx, time.Now().UTC()); err != nil {
-		s.logger.Printf("startup run: %v", err)
+		return fmt.Errorf("startup run: %w", err)
 	}
 	for {
 		select {
@@ -237,7 +237,7 @@ func (s *Service) Run(ctx context.Context) error {
 			return ctx.Err()
 		case now := <-ticker.C:
 			if _, err := s.RunDue(ctx, now.UTC()); err != nil {
-				s.logger.Printf("scheduled run: %v", err)
+				return fmt.Errorf("scheduled run: %w", err)
 			}
 		}
 	}
@@ -296,7 +296,7 @@ func (s *Service) RunDue(ctx context.Context, now time.Time) ([]string, error) {
 		}
 		output, err := s.runStream(ctx, spec, now)
 		if err != nil {
-			return outputs, err
+			return outputs, fmt.Errorf("stream %q failed: %w", spec.ID, err)
 		}
 		outputs = append(outputs, output)
 	}
@@ -329,7 +329,10 @@ func (s *Service) RepeatStream(ctx context.Context, streamID string, now time.Ti
 	}
 	choice := candidateFromRecord(spec, rec)
 	if s.isWordSource(spec) {
-		choice = s.refreshWordCandidate(ctx, spec, choice)
+		choice, err = s.refreshWordCandidate(ctx, spec, choice)
+		if err != nil {
+			return "", fmt.Errorf("repeat stream %q: %w", streamID, err)
+		}
 	}
 	post := renderCandidate(spec, choice, now).AsPost(streamID, roomID)
 	if err := s.poster.Post(ctx, post); err != nil {
@@ -338,14 +341,14 @@ func (s *Service) RepeatStream(ctx context.Context, streamID string, now time.Ti
 	return fmt.Sprintf("repeated %s to %s (%s)", streamID, roomID, rec.ItemID), nil
 }
 
-func (s *Service) refreshWordCandidate(ctx context.Context, spec model.StreamSpec, cached model.Candidate) model.Candidate {
+func (s *Service) refreshWordCandidate(ctx context.Context, spec model.StreamSpec, cached model.Candidate) (model.Candidate, error) {
 	source, err := s.sourceFor(spec)
 	if err != nil {
-		return cached
+		return model.Candidate{}, fmt.Errorf("load Word source: %w", err)
 	}
 	candidates, _, err := source.Candidates(ctx, s.store.StreamState(spec.ID))
 	if err != nil {
-		return cached
+		return model.Candidate{}, fmt.Errorf("refresh Word source: %w", err)
 	}
 	word := normalizeWordTitle(cached.Title)
 	for _, current := range candidates {
@@ -369,9 +372,9 @@ func (s *Service) refreshWordCandidate(ctx context.Context, spec model.StreamSpe
 			}
 			cached.Body = strings.Join(parts, "\n\n")
 		}
-		return cached
+		return cached, nil
 	}
-	return cached
+	return model.Candidate{}, fmt.Errorf("Word item %q is no longer present in source", cached.ItemID)
 }
 
 func normalizeWordTitle(value string) string {
@@ -429,7 +432,9 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 		return "", err
 	}
 	if s.isWordSource(spec) {
-		if boosted, changed, boostErr := s.boostWordCandidate(ctx, spec, choice); boostErr == nil && changed {
+		if boosted, changed, boostErr := s.boostWordCandidate(ctx, spec, choice); boostErr != nil {
+			return "", fmt.Errorf("word sentence boost for %s: %w", spec.ID, boostErr)
+		} else if changed {
 			choice = boosted
 		}
 	}
@@ -486,7 +491,7 @@ func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.T
 	}
 	if s.isWordSource(spec) {
 		if boosted, changed, err := s.boostWordCandidate(ctx, spec, choice); err != nil {
-			s.logger.Printf("word sentence boost unavailable for %s (%s): %v", spec.ID, choice.ItemID, err)
+			return PreviewResult{}, fmt.Errorf("word sentence boost for %s: %w", spec.ID, err)
 		} else if changed {
 			choice = boosted
 		}
@@ -509,11 +514,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	}
 	candidates, nextState, err := src.Candidates(ctx, state)
 	if err != nil {
-		choice, warning, ok := s.fallbackCandidate(spec, fmt.Errorf("source failed: %w", err))
-		if !ok {
-			return "", err
-		}
-		return s.postFallback(ctx, spec, choice, warning, now)
+		return "", fmt.Errorf("load source for stream %q: %w", spec.ID, err)
 	}
 	choice := model.Candidate{}
 	decision := selection.Decision{}
@@ -530,9 +531,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 			}
 			reject, reason, judged, judgeErr := s.shouldSkipQuoteCandidate(ctx, spec, choice)
 			if judgeErr != nil {
-				s.logger.Printf("quote judge unavailable for %s (%s): %v", spec.ID, choice.ItemID, judgeErr)
-				selected = true
-				break
+				return "", fmt.Errorf("judge quote %q for stream %q: %w", choice.ItemID, spec.ID, judgeErr)
 			}
 			if !judged || !reject {
 				selected = true
@@ -548,26 +547,18 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 			s.logger.Printf("quote judge rejected %s: %s", choice.ItemID, reason)
 		}
 		if !selected {
-			choice, warning, ok := s.fallbackCandidate(spec, fmt.Errorf("all quote candidates were rejected by AI"))
-			if !ok {
-				return "", fmt.Errorf("all quote candidates were rejected by AI")
-			}
-			return s.postFallback(ctx, spec, choice, warning, now)
+			return "", fmt.Errorf("all quote candidates were rejected by AI for stream %q", spec.ID)
 		}
 	} else {
 		choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
 		if err != nil {
-			choice, warning, ok := s.fallbackFromCandidates(now, spec, candidates, err)
-			if !ok {
-				return "", err
-			}
-			return s.postFallback(ctx, spec, choice, warning, now)
+			return "", fmt.Errorf("select candidate for stream %q: %w", spec.ID, err)
 		}
 		selected = true
 	}
 	if selected && s.isWordSource(spec) {
 		if boosted, changed, err := s.boostWordCandidate(ctx, spec, choice); err != nil {
-			s.logger.Printf("word sentence boost unavailable for %s (%s): %v", spec.ID, choice.ItemID, err)
+			return "", fmt.Errorf("word sentence boost for %s: %w", spec.ID, err)
 		} else if changed {
 			choice = boosted
 		}
@@ -595,45 +586,6 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 		return "", err
 	}
 	return fmt.Sprintf("posted %s to %s (%s)", spec.ID, roomID, choice.ItemID), nil
-}
-
-func (s *Service) fallbackFromCandidates(now time.Time, spec model.StreamSpec, candidates []model.Candidate, cause error) (model.Candidate, string, bool) {
-	choice, _, err := s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, false, 0)
-	if err != nil {
-		return model.Candidate{}, "", false
-	}
-	return choice, fmt.Sprintf("No fresh content was available: %v. Reusing an older item.", cause), true
-}
-
-func (s *Service) fallbackCandidate(spec model.StreamSpec, cause error) (model.Candidate, string, bool) {
-	rec, ok := s.store.LastShown(spec.ID)
-	if !ok || rec.ItemID == "" {
-		return model.Candidate{}, "", false
-	}
-	return candidateFromRecord(spec, rec), fmt.Sprintf("The source could not be refreshed: %v. Reusing the most recent item.", cause), true
-}
-
-func (s *Service) postFallback(ctx context.Context, spec model.StreamSpec, choice model.Candidate, warning string, now time.Time) (string, error) {
-	if s.isQuoteSource(spec) && !feeds.ValidQuoteCandidate(choice) {
-		return "", fmt.Errorf("quote fallback for %s has no valid attribution", spec.ID)
-	}
-	roomID, err := s.ensureRoom(ctx, spec)
-	if err != nil {
-		return "", err
-	}
-	raw := rawCandidate(spec, choice)
-	rendered := renderCandidate(spec, raw, now)
-	rendered.Messages = append([]string{warning}, rendered.Messages...)
-	rendered.Metadata = cloneMetadata(rendered.Metadata)
-	rendered.Metadata["fallback_warning"] = warning
-	post := rendered.AsPost(spec.ID, roomID)
-	if err := s.poster.Post(ctx, post); err != nil {
-		return "", err
-	}
-	if err := s.store.RecordSelection(model.SelectionRecord{StreamID: spec.ID, RoomID: roomID, SourceID: raw.SourceID, ItemID: raw.ItemID, ContentFingerprint: raw.Fingerprint(), Title: raw.Title, Body: raw.Body, Messages: append([]string(nil), raw.Messages...), Status: "shown", Reason: "fallback: " + warning, SelectedAt: now.UTC(), ShownAt: now.UTC(), Weight: raw.Weight, Metadata: raw.Metadata}); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("posted %s to %s (%s) with fallback warning", spec.ID, roomID, raw.ItemID), nil
 }
 
 func candidateFromRecord(spec model.StreamSpec, rec model.SelectionRecord) model.Candidate {
@@ -1215,7 +1167,6 @@ func (s *Service) Uninstall(ctx context.Context) error {
 	s.config.TextADayOpenRouterModel = ""
 	s.config.QuoteOpenRouterAPIKey = ""
 	s.config.QuoteOpenRouterModel = ""
-	s.config.QuoteOpenRouterFallback = ""
 	s.config.QuoteOpenRouterBaseURL = ""
 	s.config.Streams = nil
 	if err := s.saveConfig(); err != nil {
@@ -1354,20 +1305,7 @@ func (s *Service) previewTextADay(ctx context.Context, spec model.StreamSpec, no
 func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now time.Time) (string, error) {
 	result, err := s.textADay.Inspect(ctx, now)
 	if err != nil {
-		choice, warning, ok := s.fallbackCandidate(spec, fmt.Errorf("text-a-day fetch failed: %w", err))
-		if !ok {
-			return "", err
-		}
-		roomID, roomErr := s.ensureRoom(ctx, spec)
-		if roomErr != nil {
-			return "", roomErr
-		}
-		rendered := renderCandidate(spec, rawCandidate(spec, choice), now)
-		messages := append([]string{warning}, rendered.Messages...)
-		if err := s.poster.PostMessages(ctx, roomID, messages); err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("posted %s to %s (%s) with fallback warning", spec.ID, roomID, choice.ItemID), nil
+		return "", fmt.Errorf("load Text A Day for stream %q: %w", spec.ID, err)
 	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {
