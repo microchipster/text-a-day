@@ -176,6 +176,7 @@ func TestRunStreamFailsWhenAllQuotesAreRejected(t *testing.T) {
 	cfg.DataDir = t.TempDir()
 	cfg.QuoteOpenRouterAPIKey = "quote-key"
 	cfg.QuoteOpenRouterModel = "test-model"
+	cfg.QuoteOpenRouterFallback = "openrouter/free"
 	cfg.QuoteOpenRouterBaseURL = server.URL + "/api/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "quote-of-the-day",
@@ -238,6 +239,7 @@ func TestRunStreamFailsWhenQuoteJudgeIsUnavailable(t *testing.T) {
 	cfg.DataDir = t.TempDir()
 	cfg.QuoteOpenRouterAPIKey = "quote-key"
 	cfg.QuoteOpenRouterModel = "test-model"
+	cfg.QuoteOpenRouterFallback = "openrouter/free"
 	cfg.QuoteOpenRouterBaseURL = server.URL + "/api/v1"
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "quote-of-the-day",

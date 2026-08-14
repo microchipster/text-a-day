@@ -1167,6 +1167,7 @@ func (s *Service) Uninstall(ctx context.Context) error {
 	s.config.TextADayOpenRouterModel = ""
 	s.config.QuoteOpenRouterAPIKey = ""
 	s.config.QuoteOpenRouterModel = ""
+	s.config.QuoteOpenRouterFallback = ""
 	s.config.QuoteOpenRouterBaseURL = ""
 	s.config.Streams = nil
 	if err := s.saveConfig(); err != nil {
