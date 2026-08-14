@@ -103,6 +103,11 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 		matrixPoster.SetCommandHandler(svc.FormatCommand)
 	}
 	if matrixPoster, ok := svc.poster.(interface {
+		SetCommandStreamHandler(func(context.Context, string, func(string) error) error)
+	}); ok {
+		matrixPoster.SetCommandStreamHandler(svc.StreamCommand)
+	}
+	if matrixPoster, ok := svc.poster.(interface {
 		SetDMCommandHandler(func(context.Context, string, string) (string, error))
 	}); ok {
 		matrixPoster.SetDMCommandHandler(svc.FormatDMCommand)
@@ -1353,6 +1358,18 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 
 func (s *Service) FormatCommand(ctx context.Context, input string) (string, error) {
 	return s.manager.Handle(ctx, input, time.Now().UTC())
+}
+
+func (s *Service) FormatCommandStream(ctx context.Context, input string, send func(string) error) (string, error) {
+	return s.manager.HandleStream(ctx, input, time.Now().UTC(), send)
+}
+
+func (s *Service) StreamCommand(ctx context.Context, input string, send func(string) error) error {
+	output, err := s.FormatCommandStream(ctx, input, send)
+	if err == nil && strings.TrimSpace(output) != "" && send != nil {
+		return send(output)
+	}
+	return err
 }
 
 func (s *Service) FormatDMCommand(ctx context.Context, userID, input string) (string, error) {

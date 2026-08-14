@@ -59,5 +59,7 @@ func (p *MatrixPoster) Post(context.Context, model.Post) error {
 func (p *MatrixPoster) PostMessages(context.Context, string, []string) error {
 	return fmt.Errorf("matrix support not built in")
 }
-func (p *MatrixPoster) SetCommandHandler(func(context.Context, string) (string, error))           {}
+func (p *MatrixPoster) SetCommandHandler(func(context.Context, string) (string, error)) {}
+func (p *MatrixPoster) SetCommandStreamHandler(func(context.Context, string, func(string) error) error) {
+}
 func (p *MatrixPoster) SetDMCommandHandler(func(context.Context, string, string) (string, error)) {}

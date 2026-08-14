@@ -469,7 +469,7 @@ func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 		boldWordTitle("sonder"),
 		"📖 awareness of other minds",
 		"💬 Sonder drifted through the station like a secret constellation.",
-		"🔁 ➕ empathy, awareness\n➖ insularity",
+		"➕ empathy, awareness\n➖ insularity",
 		"🎵 ponder, wander",
 	} {
 		if !strings.Contains(posted, want) {
@@ -526,7 +526,7 @@ func TestFormatWordBodyRendersRichDictionaryEntry(t *testing.T) {
 		"📖 to improve something harmful or unsatisfactory",
 		"🧬 from Latin melior, better",
 		"💬 Good habits can ameliorate a rough day.",
-		"🔁 ➕ improve, enhance, better\n➖ worsen, impair",
+		"➕ improve, enhance, better\n➖ worsen, impair",
 		"🎵 celebrate, create, elevate, relate, nominate, ornate, imitate, vibrate",
 		"🌐 French: ameliorer",
 	} {
@@ -622,7 +622,7 @@ func TestRepeatWordRefreshesDictionaryMetadata(t *testing.T) {
 		t.Fatalf("unexpected repeat posts: %#v", memory)
 	}
 	posted := strings.Join(memory.Posts[0].Messages, "\n\n")
-	for _, want := range []string{"🔁 ➕ improve, better\n➖ worsen", "🎵 accelerate, celebrate"} {
+	for _, want := range []string{"➕ improve, better\n➖ worsen", "🎵 accelerate, celebrate"} {
 		if !strings.Contains(posted, want) {
 			t.Fatalf("repeat did not refresh dictionary metadata %q:\n%s", want, posted)
 		}

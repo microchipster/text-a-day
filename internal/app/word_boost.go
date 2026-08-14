@@ -265,12 +265,14 @@ func formatWordBody(candidate model.Candidate) string {
 }
 
 func wordSection(label, value string) string {
+	if label == "Thesaurus" {
+		return strings.TrimSpace(value)
+	}
 	glyph := map[string]string{
 		"Definition":       "📖",
 		"Meaning":          "📖",
 		"Etymology":        "🧬",
 		"Example sentence": "💬",
-		"Thesaurus":        "🔁",
 		"More examples":    "📝",
 		"Rhymes":           "🎵",
 		"Translations":     "🌐",

@@ -30,19 +30,20 @@ import (
 )
 
 type MatrixPoster struct {
-	client         *mautrix.Client
-	cryptoHelper   *matrixCryptoHelper
-	crypto         *crypto.OlmMachine
-	stateStore     *sqlstatestore.SQLStateStore
-	cryptoStore    *crypto.SQLCryptoStore
-	db             *dbutil.Database
-	logger         *log.Logger
-	managementRoom string
-	commandHandler func(context.Context, string) (string, error)
-	dmHandler      func(context.Context, string, string) (string, error)
-	dmRoomHandler  func(string, string)
-	publicAdmins   []id.UserID
-	dmAdmins       map[id.UserID]struct{}
+	client               *mautrix.Client
+	cryptoHelper         *matrixCryptoHelper
+	crypto               *crypto.OlmMachine
+	stateStore           *sqlstatestore.SQLStateStore
+	cryptoStore          *crypto.SQLCryptoStore
+	db                   *dbutil.Database
+	logger               *log.Logger
+	managementRoom       string
+	commandHandler       func(context.Context, string) (string, error)
+	commandStreamHandler func(context.Context, string, func(string) error) error
+	dmHandler            func(context.Context, string, string) (string, error)
+	dmRoomHandler        func(string, string)
+	publicAdmins         []id.UserID
+	dmAdmins             map[id.UserID]struct{}
 
 	mu              sync.Mutex
 	roomNames       map[id.RoomID]string
@@ -872,6 +873,12 @@ func (p *MatrixPoster) SetCommandHandler(handler func(context.Context, string) (
 	p.commandHandler = handler
 }
 
+func (p *MatrixPoster) SetCommandStreamHandler(handler func(context.Context, string, func(string) error) error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.commandStreamHandler = handler
+}
+
 func (p *MatrixPoster) SetDMCommandHandler(handler func(context.Context, string, string) (string, error)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -979,11 +986,23 @@ func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event)
 	p.discoverDMRoom(ctx, evt.RoomID, evt.Sender)
 	p.mu.Lock()
 	handler := p.commandHandler
+	streamHandler := p.commandStreamHandler
 	dmHandler := p.dmHandler
 	dmUser, isDM := p.dmUsers[evt.RoomID]
 	p.mu.Unlock()
 	if p.matchesManagementRoom(evt.RoomID) && handler != nil {
 		if !p.isPublicAdmin(evt.Sender) {
+			return
+		}
+		if streamHandler != nil {
+			send := func(output string) error {
+				p.sendCommandReply(ctx, evt.RoomID, output, nil)
+				return nil
+			}
+			err := streamHandler(ctx, body, send)
+			if err != nil {
+				p.sendCommandReply(ctx, evt.RoomID, "", err)
+			}
 			return
 		}
 		output, err := handler(ctx, body)

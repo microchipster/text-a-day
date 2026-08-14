@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,6 +177,37 @@ func TestHandleReportsMalformedCommand(t *testing.T) {
 	}
 	if output != `unknown command "not-a-command"; send help for available commands` {
 		t.Fatalf("unexpected unknown output: %q", output)
+	}
+}
+
+func TestHandleAllStreamsSendsLinkedRepliesIndividually(t *testing.T) {
+	streams := []model.StreamSpec{
+		{ID: "text-a-day", Kind: model.StreamKindPublic, Room: model.RoomSpec{RoomID: "!text:example.com"}},
+		{ID: "quote-of-the-day", Kind: model.StreamKindPublic, Room: model.RoomSpec{RoomID: "!quote:example.com"}},
+		{ID: "word-of-the-day", Kind: model.StreamKindPublic, Room: model.RoomSpec{RoomID: "!word:example.com"}},
+	}
+	runIDs := []string{}
+	h := New(fakeControlPlane{streams: streams, runIDs: &runIDs})
+	for _, command := range []string{"repeat all", "next all"} {
+		replies := []string{}
+		output, err := h.HandleStream(context.Background(), command, time.Now(), func(reply string) error {
+			replies = append(replies, reply)
+			return nil
+		})
+		if err != nil || output != "" {
+			t.Fatalf("%s: output=%q err=%v", command, output, err)
+		}
+		if len(replies) != len(streams) {
+			t.Fatalf("%s: got %d replies, want %d: %#v", command, len(replies), len(streams), replies)
+		}
+		for _, reply := range replies {
+			if !strings.Contains(reply, "https://matrix.to/#/") {
+				t.Fatalf("%s reply missing Matrix link: %q", command, reply)
+			}
+		}
+	}
+	if len(runIDs) != len(streams)*2 {
+		t.Fatalf("unexpected stream execution order: %#v", runIDs)
 	}
 }
 

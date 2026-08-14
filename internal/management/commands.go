@@ -40,6 +40,10 @@ type Handler struct {
 func New(cp ControlPlane) *Handler { return &Handler{cp: cp} }
 
 func (h *Handler) Handle(ctx context.Context, input string, now time.Time) (string, error) {
+	return h.HandleStream(ctx, input, now, nil)
+}
+
+func (h *Handler) HandleStream(ctx context.Context, input string, now time.Time, send func(string) error) (string, error) {
 	fields := strings.Fields(strings.TrimSpace(input))
 	if len(fields) == 0 {
 		return h.help(), nil
@@ -69,12 +73,20 @@ func (h *Handler) Handle(ctx context.Context, input string, now time.Time) (stri
 		if len(fields) != 2 {
 			return "usage: repeat <stream-id>", nil
 		}
-		return h.cp.RepeatStream(ctx, fields[1], now)
+		if fields[1] == "all" {
+			return h.all(ctx, now, "repeat", send)
+		}
+		output, err := h.cp.RepeatStream(ctx, fields[1], now)
+		return h.withRoomLink(fields[1], output), err
 	case "next":
 		if len(fields) != 2 {
 			return "usage: next <stream-id>", nil
 		}
-		return h.cp.NextStream(ctx, fields[1], now)
+		if fields[1] == "all" {
+			return h.all(ctx, now, "next", send)
+		}
+		output, err := h.cp.NextStream(ctx, fields[1], now)
+		return h.withRoomLink(fields[1], output), err
 	case "schedule":
 		if len(fields) < 3 || len(fields) > 4 {
 			return "usage: schedule <stream-id> <HH:MM> [timezone]", nil
@@ -144,14 +156,66 @@ func (h *Handler) Handle(ctx context.Context, input string, now time.Time) (stri
 	}
 }
 
+func (h *Handler) all(ctx context.Context, now time.Time, action string, send func(string) error) (string, error) {
+	results := make([]string, 0)
+	for _, spec := range h.cp.Streams() {
+		if !spec.Deployed() || spec.Kind != model.StreamKindPublic {
+			continue
+		}
+		var (
+			output string
+			err    error
+		)
+		switch action {
+		case "repeat":
+			output, err = h.cp.RepeatStream(ctx, spec.ID, now)
+		case "next":
+			output, err = h.cp.NextStream(ctx, spec.ID, now)
+		default:
+			return "", fmt.Errorf("unsupported all-stream action %q", action)
+		}
+		if err != nil {
+			return "", fmt.Errorf("%s %s: %w", action, spec.ID, err)
+		}
+		output = h.withRoomLink(spec.ID, output)
+		if send != nil {
+			if err := send(output); err != nil {
+				return "", err
+			}
+		} else {
+			results = append(results, output)
+		}
+	}
+	if len(results) == 0 && send == nil {
+		return "no public streams configured", nil
+	}
+	return strings.Join(results, "\n\n"), nil
+}
+
+func (h *Handler) withRoomLink(streamID, output string) string {
+	roomID := ""
+	if state, ok := h.cp.RoomState(streamID); ok {
+		roomID = state.RoomID
+	}
+	if roomID == "" {
+		if spec, ok := h.cp.ConfiguredStream(streamID); ok {
+			roomID = spec.Room.RoomID
+		}
+	}
+	if roomID == "" {
+		return output
+	}
+	return strings.TrimSpace(output) + "\nhttps://matrix.to/#/" + roomID
+}
+
 func (h *Handler) help() string {
 	return strings.Join([]string{
 		"help - show this message",
 		"status - show bot status",
 		"streams - list stream ids",
 		"run <stream-id> - run a single stream immediately",
-		"repeat <stream-id> - repost exact latest item",
-		"next <stream-id> - advance to another item",
+		"repeat <stream-id|all> - repost exact latest item",
+		"next <stream-id|all> - advance to another item",
 		"schedule <stream-id> <HH:MM> [timezone] - update a stream schedule",
 		"history <stream-id> [limit] - show recent selections",
 		"feedback <stream-id> <item-id> <score> <note...> - record feedback",
