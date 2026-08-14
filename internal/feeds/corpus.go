@@ -324,11 +324,11 @@ func loadSQLiteWordRhymes(path string) (map[string][]string, error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var word, stress, last, lastTwo, lastThree string
+		var word, stress, last, lastTwo, lastThree sql.NullString
 		if err := rows.Scan(&word, &stress, &last, &lastTwo, &lastThree); err != nil {
 			return nil, fmt.Errorf("scan rhyme variants in %q: %w", path, err)
 		}
-		addRhymeVariant(groups[:], word, stress, last, lastTwo, lastThree)
+		addRhymeVariant(groups[:], word.String, stress.String, last.String, lastTwo.String, lastThree.String)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate rhyme variants in %q: %w", path, err)

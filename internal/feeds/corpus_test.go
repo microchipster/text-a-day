@@ -171,7 +171,7 @@ func TestWordNetSQLiteDatabaseMatchesPoetAssistantEntries(t *testing.T) {
 		`create table word_variants(word text, variant_number integer, stress_syllables text, last_syllable text, last_two_syllables text, last_three_syllables text, has_definition integer)`,
 		`insert into dictionary(word, definition) values ('ameliorate', 'get better'), ('ameliorate', 'to make better')`,
 		`insert into thesaurus(word, word_type, synonyms, antonyms) values ('ameliorate', 'VERB', 'meliorate,change,alter,amend,improve,better,modify', 'worsen'), ('ameliorate', 'VERB', 'meliorate,change state,turn,improve,better', 'worsen')`,
-		`insert into word_variants(word, variant_number, stress_syllables, last_syllable, last_two_syllables, last_three_syllables, has_definition) values ('ameliorate', 1, 'IY1 L IY0 E R EY2 T', 'EYT', 'EREYT', 'IYLYEREYT', 1), ('accelerate', 1, 'AE1 K S EH2 L ER0 EY2 T', 'EYT', 'EREYT', 'IYLYEREYT', 1)`,
+		`insert into word_variants(word, variant_number, stress_syllables, last_syllable, last_two_syllables, last_three_syllables, has_definition) values ('ameliorate', 1, 'IY1 L IY0 E R EY2 T', 'EYT', 'EREYT', 'IYLYEREYT', 1), ('accelerate', 1, NULL, 'EYT', 'EREYT', NULL, 1)`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
@@ -199,4 +199,38 @@ func TestWordNetSQLiteDatabaseMatchesPoetAssistantEntries(t *testing.T) {
 	if !strings.Contains(item.Metadata["rhymes"], "accelerate") {
 		t.Fatalf("Poet Assistant rhyme columns not merged: %#v", item.Metadata)
 	}
+}
+
+func TestLocalPoetAssistantDatabaseEnrichesAmeliorate(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("cannot determine home directory: %v", err)
+	}
+	dbPath := filepath.Join(home, ".config", "text-a-day", "dictionary.db")
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Skipf("local dictionary database unavailable at %s: %v", dbPath, err)
+	}
+
+	source := CorpusSource{Spec: model.SourceSpec{
+		Kind:           "vocab_csv",
+		Path:           filepath.Join("..", "..", "fixtures", "vocab.csv"),
+		DictionaryPath: dbPath,
+		RhymePath:      dbPath,
+	}}
+	items, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatalf("load local dictionary database: %v", err)
+	}
+	for _, item := range items {
+		if strings.EqualFold(item.Title, "ameliorate") {
+			if !strings.Contains(item.Metadata["synonyms"], "improve") {
+				t.Fatalf("local thesaurus data missing: %#v", item.Metadata)
+			}
+			if item.Metadata["rhymes"] == "" {
+				t.Fatalf("local rhyme data missing: %#v", item.Metadata)
+			}
+			return
+		}
+	}
+	t.Fatal("local vocabulary fixture did not contain ameliorate")
 }
