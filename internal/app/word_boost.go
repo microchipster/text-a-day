@@ -224,7 +224,8 @@ func applyWordSentenceBoost(candidate model.Candidate, sentence string) model.Ca
 
 func formatWordBody(candidate model.Candidate) string {
 	metadata := candidate.Metadata
-	definition := firstWordMetadata(metadata, "definition", "meaning")
+	rawDefinition := firstWordMetadata(metadata, "definition", "meaning")
+	definition := formatDefinitions(rawDefinition, firstWordMetadata(metadata, "definition_types", "part_of_speech"))
 	sentence := strings.TrimSpace(metadata["sentence"])
 	if sentence == "" {
 		parts := strings.Split(candidate.Body, "\n\n")
@@ -233,11 +234,14 @@ func formatWordBody(candidate model.Candidate) string {
 		}
 	}
 
-	sections := make([]string, 0, 7)
+	sections := make([]string, 0, 8)
+	if pronunciation := formatPronunciation(metadata["pronunciation"]); pronunciation != "" {
+		sections = append(sections, wordSection("Pronunciation", pronunciation))
+	}
 	if definition != "" {
 		sections = append(sections, wordSection("Definition", definition))
 	}
-	if meaning := strings.TrimSpace(metadata["meaning"]); meaning != "" && meaning != definition {
+	if meaning := strings.TrimSpace(metadata["meaning"]); meaning != "" && meaning != rawDefinition {
 		sections = append(sections, wordSection("Meaning", meaning))
 	}
 	if etymology := strings.TrimSpace(metadata["etymology"]); etymology != "" {
@@ -271,6 +275,7 @@ func wordSection(label, value string) string {
 	glyph := map[string]string{
 		"Definition":       "📖",
 		"Meaning":          "📖",
+		"Pronunciation":    "🔊",
 		"Etymology":        "🧬",
 		"Example sentence": "💬",
 		"More examples":    "📝",
@@ -281,6 +286,115 @@ func wordSection(label, value string) string {
 		glyph = "•"
 	}
 	return glyph + " " + strings.TrimSpace(value)
+}
+
+func formatDefinitions(raw, rawTypes string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	definitions := splitWordDefinitions(raw)
+	types := splitWordDefinitions(rawTypes)
+	if len(definitions) <= 1 {
+		if len(definitions) == 0 {
+			return ""
+		}
+		return formatDefinition(definitions[0], types, 0)
+	}
+	if commonType := commonDefinitionType(types, len(definitions)); commonType != "" {
+		return commonType + ": " + strings.Join(definitions, "; ")
+	}
+	formatted := []string{"Definitions:"}
+	for i, definition := range definitions {
+		formatted = append(formatted, fmt.Sprintf("%d. %s", i+1, formatDefinition(definition, types, i)))
+	}
+	return strings.Join(formatted, "\n")
+}
+
+func splitWordDefinitions(raw string) []string {
+	definitions := make([]string, 0, 2)
+	for _, line := range strings.Split(raw, "\n") {
+		for _, definition := range strings.Split(line, "; ") {
+			if definition = strings.TrimSpace(definition); definition != "" {
+				definitions = append(definitions, definition)
+			}
+		}
+	}
+	return definitions
+}
+
+func formatDefinition(definition string, types []string, index int) string {
+	if index < len(types) {
+		if partOfSpeech := normalizePartOfSpeech(types[index]); partOfSpeech != "" {
+			return partOfSpeech + ": " + definition
+		}
+	}
+	return definition
+}
+
+func normalizePartOfSpeech(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "n", "noun":
+		return "noun"
+	case "v", "verb":
+		return "verb"
+	case "a", "s", "adj", "adjective":
+		return "adjective"
+	case "r", "adv", "adverb":
+		return "adverb"
+	default:
+		return ""
+	}
+}
+
+func commonDefinitionType(types []string, definitionCount int) string {
+	if len(types) != definitionCount || len(types) == 0 {
+		return ""
+	}
+	common := normalizePartOfSpeech(types[0])
+	if common == "" {
+		return ""
+	}
+	for _, value := range types[1:] {
+		if normalizePartOfSpeech(value) != common {
+			return ""
+		}
+	}
+	return common
+}
+
+func formatPronunciation(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, "/\\") {
+		return raw
+	}
+	phonemes := map[string]string{
+		"AA": "ɑ", "AE": "æ", "AH": "ə", "AO": "ɔ", "AW": "aʊ", "AY": "aɪ",
+		"B": "b", "CH": "tʃ", "D": "d", "DH": "ð", "E": "ə", "EH": "ɛ", "ER": "ər",
+		"EY": "eɪ", "F": "f", "G": "ɡ", "HH": "h", "IH": "ɪ", "IY": "iː", "JH": "dʒ",
+		"K": "k", "L": "l", "M": "m", "N": "n", "NG": "ŋ", "OW": "oʊ", "OY": "ɔɪ",
+		"P": "p", "R": "r", "S": "s", "SH": "ʃ", "T": "t", "TH": "θ", "UH": "ʊ",
+		"UW": "uː", "V": "v", "W": "w", "Y": "j", "Z": "z", "ZH": "ʒ",
+	}
+	var result strings.Builder
+	for _, token := range strings.Fields(raw) {
+		base := strings.TrimRight(token, "012")
+		phoneme, ok := phonemes[base]
+		if !ok {
+			return raw
+		}
+		switch strings.TrimPrefix(token, base) {
+		case "1":
+			result.WriteRune('ˈ')
+		case "2":
+			result.WriteRune('ˌ')
+		}
+		result.WriteString(phoneme)
+	}
+	if result.Len() == 0 {
+		return raw
+	}
+	return "/" + result.String() + "/"
 }
 
 func unicodeBold(value string) string {

@@ -511,19 +511,22 @@ func TestFormatWordBodyRendersRichDictionaryEntry(t *testing.T) {
 		Title: "ameliorate",
 		Body:  "to make something better\n\nGood habits can ameliorate a rough day.",
 		Metadata: map[string]string{
-			"meaning":      "to make something better",
-			"sentence":     "Good habits can ameliorate a rough day.",
-			"definition":   "to improve something harmful or unsatisfactory",
-			"etymology":    "from Latin melior, better",
-			"synonyms":     "improve, enhance, better",
-			"antonyms":     "worsen, impair",
-			"examples":     "The new policy ameliorated the burden.",
-			"translations": "French: ameliorer",
-			"rhymes":       "celebrate, create, elevate, relate, nominate, ornate, imitate, vibrate, extra-rhyme",
+			"meaning":          "to make something better",
+			"sentence":         "Good habits can ameliorate a rough day.",
+			"definition":       "to improve something harmful or unsatisfactory",
+			"definition_types": "v",
+			"pronunciation":    "IY1 L IY0 E R EY2 T",
+			"etymology":        "from Latin melior, better",
+			"synonyms":         "improve, enhance, better",
+			"antonyms":         "worsen, impair",
+			"examples":         "The new policy ameliorated the burden.",
+			"translations":     "French: ameliorer",
+			"rhymes":           "celebrate, create, elevate, relate, nominate, ornate, imitate, vibrate, extra-rhyme",
 		},
 	})
 	for _, want := range []string{
-		"📖 to improve something harmful or unsatisfactory",
+		"🔊 /ˈiːliːərˌeɪt/",
+		"📖 verb: to improve something harmful or unsatisfactory",
 		"🧬 from Latin melior, better",
 		"💬 Good habits can ameliorate a rough day.",
 		"➕ improve, enhance, better\n➖ worsen, impair",
@@ -536,6 +539,44 @@ func TestFormatWordBodyRendersRichDictionaryEntry(t *testing.T) {
 	}
 	if strings.Contains(body, "extra-rhyme") {
 		t.Fatalf("rhymes were not capped:\n%s", body)
+	}
+}
+
+func TestFormatWordBodyNumbersMultipleDefinitions(t *testing.T) {
+	body := formatWordBody(model.Candidate{Metadata: map[string]string{
+		"definition":       "get better; to make better; improve a condition",
+		"definition_types": "v; v; v",
+	}})
+	if body != "📖 verb: get better; to make better; improve a condition" {
+		t.Fatalf("same-part-of-speech definitions were not collapsed:\n%s", body)
+	}
+}
+
+func TestFormatWordBodyNumbersMixedDefinitions(t *testing.T) {
+	body := formatWordBody(model.Candidate{Metadata: map[string]string{
+		"definition":       "get better; improvement",
+		"definition_types": "v; n",
+	}})
+	if body != "📖 Definitions:\n1. verb: get better\n2. noun: improvement" {
+		t.Fatalf("mixed definitions were not numbered:\n%s", body)
+	}
+}
+
+func TestFormatPronunciationPreservesFormattedValue(t *testing.T) {
+	for _, pronunciation := range []string{"/ˈmelɪəreɪt/", `\\A*mel"io*rate\\`} {
+		if got := formatPronunciation(pronunciation); got != pronunciation {
+			t.Fatalf("formatPronunciation(%q) = %q", pronunciation, got)
+		}
+	}
+}
+
+func TestFormatWordBodyKeepsSingleDefinitionOnOneLine(t *testing.T) {
+	body := formatWordBody(model.Candidate{Metadata: map[string]string{
+		"definition":       "happy accident",
+		"definition_types": "n",
+	}})
+	if strings.Contains(body, "\n") || body != "📖 noun: happy accident" {
+		t.Fatalf("single definition was not kept on one line:\n%s", body)
 	}
 }
 

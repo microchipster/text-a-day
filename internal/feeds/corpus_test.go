@@ -13,6 +13,21 @@ import (
 	"textaday/internal/model"
 )
 
+func TestWordEnrichmentJSONPreservesPronunciationAndPartOfSpeech(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dictionary.json")
+	if err := os.WriteFile(path, []byte(`{"Example":{"definition":"a sample","part_of_speech":"noun","pronunciation":"/ɪɡˈzæmpəl/"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := loadWordEnrichment(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries["example"]
+	if entry.Pronunciation != "/ɪɡˈzæmpəl/" || len(entry.DefinitionTypes) != 1 || entry.DefinitionTypes[0] != "noun" {
+		t.Fatalf("JSON enrichment not preserved: %#v", entry)
+	}
+}
+
 func TestCorpusSourceSkipsKnownVocabWords(t *testing.T) {
 	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join("..", "..", "fixtures", "vocab.csv"), KnownWordsPath: filepath.Join("..", "..", "fixtures", "known_words.txt")}}
 	candidates, _, err := source.Candidates(context.Background(), model.StreamState{})
@@ -118,7 +133,7 @@ func TestWordNetSQLiteDatabaseLoadsDictionaryEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`create table dictionary(word text, definition text)`); err != nil {
+	if _, err := db.Exec(`create table dictionary(word text, part_of_speech text, definition text)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`create table thesaurus(word text, synonyms text, antonyms text)`); err != nil {
@@ -127,13 +142,13 @@ func TestWordNetSQLiteDatabaseLoadsDictionaryEntries(t *testing.T) {
 	if _, err := db.Exec(`create table word_variants(word text, stress_syllables text, last_syllable text, last_two_syllables text, last_three_syllables text, has_definition integer)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`insert into dictionary(word, definition) values ('serendipity', 'happy accident')`); err != nil {
+	if _, err := db.Exec(`insert into dictionary(word, part_of_speech, definition) values ('serendipity', 'n', 'happy accident')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`insert into thesaurus(word, synonyms, antonyms) values ('serendipity', 'fluke, chance', 'misfortune')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`insert into word_variants(word, stress_syllables, last_syllable, last_two_syllables, last_three_syllables, has_definition) values ('serendipity', '', 'ITY', 'IPITY', 'DIPITY', 1), ('chance', '', 'ANCE', 'IPITY', 'DIPITY', 1)`); err != nil {
+	if _, err := db.Exec(`insert into word_variants(word, stress_syllables, last_syllable, last_two_syllables, last_three_syllables, has_definition) values ('serendipity', 'S EH1 R AH0 N D IH0 P IH2 T IY0', 'ITY', 'IPITY', 'DIPITY', 1), ('chance', '', 'ANCE', 'IPITY', 'DIPITY', 1)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -149,7 +164,7 @@ func TestWordNetSQLiteDatabaseLoadsDictionaryEntries(t *testing.T) {
 	}
 	for _, item := range items {
 		if item.Title == "serendipity" {
-			if item.Metadata["definition"] == "" || item.Metadata["rhymes"] == "" {
+			if item.Metadata["definition"] == "" || item.Metadata["definition_types"] != "n" || item.Metadata["pronunciation"] == "" || item.Metadata["rhymes"] == "" {
 				t.Fatalf("incomplete SQLite enrichment: %#v", item.Metadata)
 			}
 			return
@@ -166,10 +181,10 @@ func TestWordNetSQLiteDatabaseMatchesPoetAssistantEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, statement := range []string{
-		`create table dictionary(word text, definition text)`,
+		`create table dictionary(word text, part_of_speech text, definition text)`,
 		`create table thesaurus(word text, word_type text, synonyms text, antonyms text)`,
 		`create table word_variants(word text, variant_number integer, stress_syllables text, last_syllable text, last_two_syllables text, last_three_syllables text, has_definition integer)`,
-		`insert into dictionary(word, definition) values ('ameliorate', 'get better'), ('ameliorate', 'to make better')`,
+		`insert into dictionary(word, part_of_speech, definition) values ('ameliorate', 'v', 'get better'), ('ameliorate', 'v', 'to make better')`,
 		`insert into thesaurus(word, word_type, synonyms, antonyms) values ('ameliorate', 'VERB', 'meliorate,change,alter,amend,improve,better,modify', 'worsen'), ('ameliorate', 'VERB', 'meliorate,change state,turn,improve,better', 'worsen')`,
 		`insert into word_variants(word, variant_number, stress_syllables, last_syllable, last_two_syllables, last_three_syllables, has_definition) values ('ameliorate', 1, 'IY1 L IY0 E R EY2 T', 'EYT', 'EREYT', 'IYLYEREYT', 1), ('accelerate', 1, NULL, 'EYT', 'EREYT', NULL, 1)`,
 	} {
@@ -195,6 +210,12 @@ func TestWordNetSQLiteDatabaseMatchesPoetAssistantEntries(t *testing.T) {
 	item := items[0]
 	if !strings.Contains(item.Metadata["synonyms"], "improve") || item.Metadata["antonyms"] != "worsen" {
 		t.Fatalf("Poet Assistant thesaurus rows not merged: %#v", item.Metadata)
+	}
+	if item.Metadata["definition_types"] != "v; v" {
+		t.Fatalf("dictionary part-of-speech rows not merged: %#v", item.Metadata)
+	}
+	if item.Metadata["pronunciation"] != "IY1 L IY0 E R EY2 T" {
+		t.Fatalf("dictionary pronunciation not loaded: %#v", item.Metadata)
 	}
 	if !strings.Contains(item.Metadata["rhymes"], "accelerate") {
 		t.Fatalf("Poet Assistant rhyme columns not merged: %#v", item.Metadata)

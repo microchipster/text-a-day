@@ -22,12 +22,15 @@ type CorpusSource struct {
 }
 
 type wordEnrichment struct {
-	Definition   string   `json:"definition"`
-	Etymology    string   `json:"etymology"`
-	Synonyms     []string `json:"synonyms"`
-	Antonyms     []string `json:"antonyms"`
-	Examples     []string `json:"examples"`
-	Translations []string `json:"translations"`
+	Definition      string   `json:"definition"`
+	PartOfSpeech    string   `json:"part_of_speech"`
+	DefinitionTypes []string `json:"-"`
+	Pronunciation   string   `json:"pronunciation"`
+	Etymology       string   `json:"etymology"`
+	Synonyms        []string `json:"synonyms"`
+	Antonyms        []string `json:"antonyms"`
+	Examples        []string `json:"examples"`
+	Translations    []string `json:"translations"`
 }
 
 func (c *CorpusSource) Describe() string { return c.Spec.Kind }
@@ -141,6 +144,9 @@ func applyWordEnrichment(candidate *model.Candidate, dictionary map[string]wordE
 		if entry.Definition != "" {
 			candidate.Metadata["definition"] = entry.Definition
 		}
+		if len(entry.DefinitionTypes) > 0 {
+			candidate.Metadata["definition_types"] = strings.Join(entry.DefinitionTypes, "; ")
+		}
 		if entry.Etymology != "" {
 			candidate.Metadata["etymology"] = entry.Etymology
 		}
@@ -155,6 +161,9 @@ func applyWordEnrichment(candidate *model.Candidate, dictionary map[string]wordE
 		}
 		if len(entry.Examples) > 0 {
 			candidate.Metadata["examples"] = strings.Join(entry.Examples, "\n")
+		}
+		if entry.Pronunciation != "" {
+			candidate.Metadata["pronunciation"] = entry.Pronunciation
 		}
 		parts := []string{candidate.Body}
 		if entry.Definition != "" && !strings.Contains(candidate.Body, entry.Definition) {
@@ -201,6 +210,9 @@ func loadWordEnrichment(ctx context.Context, path string) (map[string]wordEnrich
 	}
 	normalized := map[string]wordEnrichment{}
 	for word, entry := range result {
+		if entry.PartOfSpeech != "" {
+			entry.DefinitionTypes = []string{entry.PartOfSpeech}
+		}
 		normalized[normalizeWord(word)] = entry
 	}
 	return normalized, nil
@@ -213,22 +225,46 @@ func loadSQLiteWordEnrichment(path string) (map[string]wordEnrichment, error) {
 		return nil, fmt.Errorf("open %q: %w", path, err)
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT word, definition FROM dictionary WHERE word <> ''`)
+	rows, err := db.Query(`SELECT word, part_of_speech, definition FROM dictionary WHERE word <> ''`)
 	if err != nil {
 		return nil, fmt.Errorf("read dictionary table in %q: %w", path, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var word, definition string
-		if err := rows.Scan(&word, &definition); err != nil {
+		var word, partOfSpeech, definition sql.NullString
+		if err := rows.Scan(&word, &partOfSpeech, &definition); err != nil {
 			return nil, fmt.Errorf("scan dictionary table in %q: %w", path, err)
 		}
-		entry := result[normalizeWord(word)]
-		entry.Definition = strings.TrimSpace(strings.Join(nonEmpty([]string{entry.Definition, definition}), "; "))
-		result[normalizeWord(word)] = entry
+		key := normalizeWord(word.String)
+		entry := result[key]
+		entry.Definition = strings.TrimSpace(strings.Join(nonEmpty([]string{entry.Definition, definition.String}), "; "))
+		if definition.String != "" {
+			entry.DefinitionTypes = append(entry.DefinitionTypes, partOfSpeech.String)
+		}
+		result[key] = entry
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate dictionary table in %q: %w", path, err)
+	}
+	pronunciations, err := db.Query(`SELECT word, stress_syllables FROM word_variants WHERE stress_syllables IS NOT NULL AND stress_syllables <> '' ORDER BY rowid`)
+	if err != nil {
+		return nil, fmt.Errorf("read word pronunciations in %q: %w", path, err)
+	}
+	defer pronunciations.Close()
+	for pronunciations.Next() {
+		var word, pronunciation sql.NullString
+		if err := pronunciations.Scan(&word, &pronunciation); err != nil {
+			return nil, fmt.Errorf("scan word pronunciations in %q: %w", path, err)
+		}
+		key := normalizeWord(word.String)
+		entry := result[key]
+		if entry.Pronunciation == "" {
+			entry.Pronunciation = strings.TrimSpace(pronunciation.String)
+			result[key] = entry
+		}
+	}
+	if err := pronunciations.Err(); err != nil {
+		return nil, fmt.Errorf("iterate word pronunciations in %q: %w", path, err)
 	}
 	thesaurus, err := db.Query(`SELECT word, synonyms, antonyms FROM thesaurus WHERE word <> ''`)
 	if err == nil {
