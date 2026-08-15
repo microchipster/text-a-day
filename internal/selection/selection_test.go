@@ -76,3 +76,17 @@ func TestPickSkipsDuplicateContentAcrossItems(t *testing.T) {
 		t.Fatalf("expected duplicate content to be skipped, got %q", choice.ItemID)
 	}
 }
+
+func TestPickForwardAdvancesInSourceOrder(t *testing.T) {
+	now := time.Now()
+	engine := New(1)
+	candidates := []model.Candidate{{ItemID: "a"}, {ItemID: "b"}, {ItemID: "c"}}
+	history := fakeHistory{seen: map[string]time.Time{"a": now}}
+	choice, decision, err := engine.PickForward(now, "stream", "", candidates, history, true, time.Hour, "a")
+	if err != nil {
+		t.Fatalf("pick forward: %v", err)
+	}
+	if choice.ItemID != "b" || decision.Reason != "selected next from fresh pool" {
+		t.Fatalf("expected next fresh candidate, got %q (%s)", choice.ItemID, decision.Reason)
+	}
+}

@@ -490,7 +490,13 @@ func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.T
 			return PreviewResult{}, fmt.Errorf("quote stream %q has no attributable quotes", spec.ID)
 		}
 	}
-	choice, decision, err := s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+	var choice model.Candidate
+	var decision selection.Decision
+	if s.isWordSource(spec) {
+		choice, decision, err = s.selector.PickForward(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec), state.LastItemID)
+	} else {
+		choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+	}
 	if err != nil {
 		return PreviewResult{}, err
 	}
@@ -555,7 +561,11 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 			return "", fmt.Errorf("all quote candidates were rejected by AI for stream %q", spec.ID)
 		}
 	} else {
-		choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+		if s.isWordSource(spec) {
+			choice, decision, err = s.selector.PickForward(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec), state.LastItemID)
+		} else {
+			choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+		}
 		if err != nil {
 			return "", fmt.Errorf("select candidate for stream %q: %w", spec.ID, err)
 		}

@@ -40,15 +40,21 @@ func New(seed int64) *Engine {
 }
 
 func (e *Engine) Pick(now time.Time, streamID, roomID string, candidates []model.Candidate, history History, freshFirst bool, repeatDelay time.Duration) (model.Candidate, Decision, error) {
-	return e.pick(now, streamID, roomID, candidates, history, freshFirst, repeatDelay, "")
+	return e.pick(now, streamID, roomID, candidates, history, freshFirst, repeatDelay, "", "", false)
+}
+
+// PickForward selects first eligible candidate after lastItemID in source order.
+// Word streams use this to make daily selection advance predictably.
+func (e *Engine) PickForward(now time.Time, streamID, roomID string, candidates []model.Candidate, history History, freshFirst bool, repeatDelay time.Duration, lastItemID string) (model.Candidate, Decision, error) {
+	return e.pick(now, streamID, roomID, candidates, history, freshFirst, repeatDelay, "", lastItemID, true)
 }
 
 // PickNext selects a different item for an explicit manual advance.
 func (e *Engine) PickNext(now time.Time, streamID, roomID string, candidates []model.Candidate, history History, excludedItemID, excludedFingerprint string) (model.Candidate, Decision, error) {
-	return e.pick(now, streamID, roomID, candidates, history, true, 0, excludedItemID+"\x00"+excludedFingerprint)
+	return e.pick(now, streamID, roomID, candidates, history, true, 0, excludedItemID+"\x00"+excludedFingerprint, "", false)
 }
 
-func (e *Engine) pick(now time.Time, streamID, roomID string, candidates []model.Candidate, history History, freshFirst bool, repeatDelay time.Duration, exclusion string) (model.Candidate, Decision, error) {
+func (e *Engine) pick(now time.Time, streamID, roomID string, candidates []model.Candidate, history History, freshFirst bool, repeatDelay time.Duration, exclusion, lastItemID string, forward bool) (model.Candidate, Decision, error) {
 	if len(candidates) == 0 {
 		return model.Candidate{}, Decision{}, errors.New("no candidates available")
 	}
@@ -104,6 +110,31 @@ func (e *Engine) pick(now time.Time, streamID, roomID string, candidates []model
 	if freshFirst && len(fresh) > 0 {
 		pool = fresh
 		poolName = "fresh"
+	}
+	if forward && lastItemID != "" {
+		eligibleByID := make(map[string]scoredCandidate, len(pool))
+		for _, item := range pool {
+			eligibleByID[item.candidate.ItemID] = item
+		}
+		lastIndex := -1
+		for i, candidate := range candidates {
+			if candidate.ItemID == lastItemID {
+				lastIndex = i
+				break
+			}
+		}
+		if lastIndex >= 0 {
+			for offset := 1; offset <= len(candidates); offset++ {
+				candidate := candidates[(lastIndex+offset)%len(candidates)]
+				if choice, ok := eligibleByID[candidate.ItemID]; ok {
+					return choice.candidate, Decision{Pool: poolName, Reason: fmt.Sprintf("selected next from %s pool", poolName), Skipped: skipped}, nil
+				}
+			}
+		}
+		return pool[0].candidate, Decision{Pool: poolName, Reason: fmt.Sprintf("selected first from %s pool", poolName), Skipped: skipped}, nil
+	}
+	if forward {
+		return pool[0].candidate, Decision{Pool: poolName, Reason: fmt.Sprintf("selected first from %s pool", poolName), Skipped: skipped}, nil
 	}
 	sort.SliceStable(pool, func(i, j int) bool {
 		if pool[i].score == pool[j].score {

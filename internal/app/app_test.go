@@ -814,9 +814,10 @@ func TestRunStreamUsesDictionaryWordsAfterSeedCorpus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
+	wantOrder := []string{"1", "dictionary:ephemeral", "dictionary:luminous", "dictionary:wistful"}
 	for day := 0; day < 4; day++ {
 		now := time.Date(2026, 8, 11+day, 9, 30, 0, 0, time.UTC)
-		if _, err := service.runStream(context.Background(), service.ConfiguredStreams()[0], now); err != nil {
+		if _, err := service.RunDue(context.Background(), now); err != nil {
 			t.Fatalf("run %d: %v", day+1, err)
 		}
 	}
@@ -836,6 +837,11 @@ func TestRunStreamUsesDictionaryWordsAfterSeedCorpus(t *testing.T) {
 			t.Fatalf("repeated candidate before source exhausted: %q", post.ItemID)
 		}
 		seen[post.ItemID] = struct{}{}
+	}
+	for i, post := range memory.Posts {
+		if post.ItemID != wantOrder[i] {
+			t.Fatalf("word did not advance in source order on day %d: got %q, want %q", i+1, post.ItemID, wantOrder[i])
+		}
 	}
 }
 
