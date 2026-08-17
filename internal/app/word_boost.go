@@ -7,8 +7,14 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"textaday/internal/model"
+)
+
+const (
+	wordBoostMaxAttempts = 3
+	wordBoostRetryDelay  = 250 * time.Millisecond
 )
 
 func (s *Service) isWordSource(spec model.StreamSpec) bool {
@@ -27,18 +33,25 @@ func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec,
 	}
 	baseURL := strings.TrimSpace(s.config.TextADayAIURL)
 	if baseURL == "" {
-		return candidate, false, errors.New("word AI API URL is required")
+		err := errors.New("word AI API URL is required")
+		s.logf("word sentence boost failed word=%q error=%v", candidate.Title, err)
+		return candidate, false, err
 	}
 	modelName := strings.TrimSpace(s.config.TextADayAIModel)
 	if modelName == "" {
-		return candidate, false, errors.New("word AI model is required")
+		err := errors.New("word AI model is required")
+		s.logf("word sentence boost failed word=%q error=%v", candidate.Title, err)
+		return candidate, false, err
 	}
 	result, err := s.requestWordSentence(ctx, apiKey, baseURL, modelName, wordBoostPrompt(spec, candidate))
 	if err != nil {
+		s.logf("word sentence boost failed word=%q model=%q error=%v", candidate.Title, modelName, err)
 		return candidate, false, err
 	}
 	if result.Sentence == "" {
-		return candidate, false, errors.New("empty word sentence boost")
+		err := errors.New("empty word sentence boost")
+		s.logf("word sentence boost failed word=%q model=%q error=%v", candidate.Title, modelName, err)
+		return candidate, false, err
 	}
 	boosted := applyWordSentenceBoost(candidate, result.Sentence)
 	boosted.Metadata = cloneMetadata(boosted.Metadata)
@@ -66,12 +79,14 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 	if cached, ok, backoff := s.cachedRequest(key, cacheNow()); ok {
 		var result wordBoostResult
 		if err := json.Unmarshal([]byte(cached), &result); err == nil {
+			s.logf("word sentence boost cache hit model=%q", modelName)
 			return result, nil
 		}
 		if strings.TrimSpace(cached) != "" {
 			return wordBoostResult{Sentence: normalizeWordSentence(cached)}, nil
 		}
 	} else if backoff {
+		s.logf("word sentence boost blocked by failure backoff model=%q", modelName)
 		return wordBoostResult{}, errors.New("word sentence request is in failure backoff")
 	}
 	requestBody := chatCompletionRequest{
@@ -84,28 +99,50 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 			{Role: "user", Content: prompt},
 		},
 	}
-	var response chatCompletionResponse
-	if err := s.chatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
-		_ = s.cacheRequestFailure(key, cacheNow())
-		return wordBoostResult{}, err
+	var lastErr error
+	for attempt := 1; attempt <= wordBoostMaxAttempts; attempt++ {
+		if attempt > 1 {
+			timer := time.NewTimer(wordBoostRetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return wordBoostResult{}, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		s.logf("word sentence boost request model=%q attempt=%d/%d", modelName, attempt, wordBoostMaxAttempts)
+		var response chatCompletionResponse
+		if err := s.chatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
+			lastErr = err
+			s.logf("word sentence boost request failed model=%q attempt=%d/%d error=%v", modelName, attempt, wordBoostMaxAttempts, err)
+			continue
+		}
+		if len(response.Choices) == 0 {
+			lastErr = errors.New("AI response did not include choices")
+			s.logf("word sentence boost response empty model=%q attempt=%d/%d choices=0", modelName, attempt, wordBoostMaxAttempts)
+			continue
+		}
+		content := response.Choices[0].Message.Content
+		result, err := decodeWordBoost(content)
+		if err != nil {
+			lastErr = err
+			s.logf("word sentence boost response invalid model=%q attempt=%d/%d content_bytes=%d error=%v", modelName, attempt, wordBoostMaxAttempts, len(content), err)
+			continue
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return wordBoostResult{}, err
+		}
+		if err := s.cacheRequestSuccess(key, string(data)); err != nil {
+			return wordBoostResult{}, err
+		}
+		return result, nil
 	}
-	if len(response.Choices) == 0 {
-		_ = s.cacheRequestFailure(key, cacheNow())
-		return wordBoostResult{}, errors.New("AI response did not include choices")
+	if lastErr == nil {
+		lastErr = errors.New("AI response was empty")
 	}
-	result, err := decodeWordBoost(response.Choices[0].Message.Content)
-	if err != nil {
-		_ = s.cacheRequestFailure(key, cacheNow())
-		return wordBoostResult{}, err
-	}
-	data, err := json.Marshal(result)
-	if err != nil {
-		return wordBoostResult{}, err
-	}
-	if err := s.cacheRequestSuccess(key, string(data)); err != nil {
-		return wordBoostResult{}, err
-	}
-	return result, nil
+	_ = s.cacheRequestFailure(key, cacheNow())
+	return wordBoostResult{}, fmt.Errorf("word sentence boost failed after %d attempts: %w", wordBoostMaxAttempts, lastErr)
 }
 
 func decodeWordBoost(raw string) (wordBoostResult, error) {

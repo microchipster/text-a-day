@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log"
@@ -391,7 +392,8 @@ func TestRunStreamFailsWhenWordBoostIsUnavailable(t *testing.T) {
 	if err := cfg.Save(configPath); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
-	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	var logs bytes.Buffer
+	service, err := New(context.Background(), configPath, log.New(&logs, "", 0))
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
@@ -405,6 +407,70 @@ func TestRunStreamFailsWhenWordBoostIsUnavailable(t *testing.T) {
 	}
 	if len(memory.Posts) != 0 {
 		t.Fatalf("expected no post after word boost failure, got %d", len(memory.Posts))
+	}
+	if !strings.Contains(logs.String(), "word sentence boost request failed") || !strings.Contains(logs.String(), "failed after 3 attempts") {
+		t.Fatalf("missing word boost diagnostics: %s", logs.String())
+	}
+}
+
+func TestWordBoostRetriesEmptyResponse(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "textaday.json")
+	corpusPath := filepath.Join(t.TempDir(), "words.csv")
+	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,The train carried a hush of strangers.\n"), 0o644); err != nil {
+		t.Fatalf("write corpus: %v", err)
+	}
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		requests++
+		if requests == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"sentence":"Sonder gathered in the quiet between passing trains."}`}}},
+		})
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TextADayAIAPIKey = "summary-key"
+	cfg.TextADayAIModel = "summary-model"
+	cfg.TextADayAIURL = server.URL + "/api/v1"
+	cfg.Streams = []model.StreamSpec{{
+		ID:        "word-of-the-day",
+		Name:      "Word of the Day",
+		Kind:      model.StreamKindPublic,
+		Room:      model.RoomSpec{Name: "Word of the Day"},
+		Schedule:  model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
+		Source:    model.SourceSpec{Kind: "vocab_csv", Path: corpusPath},
+		Selection: model.SelectionSpec{FreshFirst: true, MaxCandidates: 128},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	var logs bytes.Buffer
+	service, err := New(context.Background(), configPath, log.New(&logs, "", 0))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	service.quoteJudgeClient = server.Client()
+	result, err := service.PreviewStream(context.Background(), "word-of-the-day", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("preview stream: %v", err)
+	}
+	if requests != 2 {
+		t.Fatalf("got %d AI requests, want retry after empty response", requests)
+	}
+	if got := result.Candidate.Metadata["sentence"]; got != "Sonder gathered in the quiet between passing trains." {
+		t.Fatalf("unexpected retried sentence: %q", got)
+	}
+	if !strings.Contains(logs.String(), "word sentence boost response empty") {
+		t.Fatalf("missing empty response diagnostic: %s", logs.String())
 	}
 }
 

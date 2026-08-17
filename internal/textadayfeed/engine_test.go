@@ -125,7 +125,9 @@ func TestEngineSummarizesViaAI(t *testing.T) {
 }
 
 func TestEngineHealthCheckUsesConfiguredModel(t *testing.T) {
+	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
 		var request map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Fatalf("decode health request: %v", err)
@@ -146,6 +148,12 @@ func TestEngineHealthCheckUsesConfiguredModel(t *testing.T) {
 	defer engine.Close()
 	if err := engine.HealthCheck(context.Background()); err != nil {
 		t.Fatalf("health check: %v", err)
+	}
+	if err := engine.HealthCheck(context.Background()); err != nil {
+		t.Fatalf("second health check: %v", err)
+	}
+	if requests != 2 {
+		t.Fatalf("health checks used cached response: got %d requests, want 2", requests)
 	}
 }
 

@@ -43,6 +43,12 @@ type Service struct {
 	configPath       string
 }
 
+func (s *Service) logf(format string, args ...any) {
+	if s.logger != nil {
+		s.logger.Printf(format, args...)
+	}
+}
+
 func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, error) {
 	if logger == nil {
 		logger = log.New(os.Stdout, "textaday: ", log.LstdFlags|log.LUTC)
@@ -229,8 +235,10 @@ func (s *Service) registerConfiguredStreams(ctx context.Context) error {
 
 func (s *Service) Run(ctx context.Context) error {
 	if err := s.HealthCheck(ctx); err != nil {
+		s.logf("startup AI health check failed: %v", err)
 		return err
 	}
+	healthDay := s.localDay(time.Now())
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	if _, err := s.RunDue(ctx, time.Now().UTC()); err != nil {
@@ -241,7 +249,16 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case now := <-ticker.C:
-			if _, err := s.RunDue(ctx, now.UTC()); err != nil {
+			now = now.UTC()
+			if day := s.localDay(now); day != healthDay {
+				healthDay = day
+				if err := s.HealthCheck(ctx); err != nil {
+					s.logf("daily AI health check failed day=%s: %v", day, err)
+				} else {
+					s.logf("daily AI health check passed day=%s", day)
+				}
+			}
+			if _, err := s.RunDue(ctx, now); err != nil {
 				return fmt.Errorf("scheduled run: %w", err)
 			}
 		}
@@ -257,6 +274,7 @@ func (s *Service) RunOnce(ctx context.Context, now time.Time) error {
 }
 
 func (s *Service) HealthCheck(ctx context.Context) error {
+	s.logf("AI health check starting")
 	textHealthRequired := false
 	for _, spec := range s.config.Streams {
 		if !spec.Deployed() {
@@ -269,13 +287,25 @@ func (s *Service) HealthCheck(ctx context.Context) error {
 	}
 	if textHealthRequired {
 		if err := s.textADay.HealthCheck(ctx); err != nil {
+			s.logf("Text A Day AI health check failed: %v", err)
 			return err
 		}
+		s.logf("Text A Day AI health check passed model=%q", s.config.TextADayAIModel)
 	}
 	if err := s.quoteJudgeHealthCheck(ctx); err != nil {
+		s.logf("quote judge AI health check failed: %v", err)
 		return err
 	}
+	s.logf("AI health check passed")
 	return nil
+}
+
+func (s *Service) localDay(now time.Time) string {
+	location := s.location
+	if location == nil {
+		location = time.UTC
+	}
+	return now.In(location).Format("2006-01-02")
 }
 
 func (s *Service) RunDue(ctx context.Context, now time.Time) ([]string, error) {

@@ -178,7 +178,7 @@ func (e *Engine) HealthCheck(ctx context.Context) error {
 		MaxTokens: 1,
 	}
 	var response chatCompletionResponse
-	if _, err := e.aiRequest(ctx, requestBody, &response); err != nil {
+	if _, err := e.aiRequestWithCache(ctx, requestBody, &response, false); err != nil {
 		return fmt.Errorf("AI health check failed for model %q: %w", e.model, err)
 	}
 	if len(response.Choices) == 0 {
@@ -589,25 +589,34 @@ func aiPrompt(doc Document) string {
 }
 
 func (e *Engine) aiRequest(ctx context.Context, payload any, out any) (*http.Response, error) {
+	return e.aiRequestWithCache(ctx, payload, out, true)
+}
+
+func (e *Engine) aiRequestWithCache(ctx context.Context, payload any, out any, useCache bool) (*http.Response, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
 	requestHash := sha256.Sum256(append([]byte(e.apiURL+"\x00"+e.apiKey+"\x00"), body...))
 	requestKey := fmt.Sprintf("llm:%x", requestHash[:])
-	if blocked, blockErr := e.webRequestBlocked(ctx, requestKey); blockErr != nil {
-		return nil, blockErr
-	} else if blocked {
-		return nil, errors.New("AI request is in failure backoff")
-	}
-	var cachedResponse string
-	if cacheErr := e.db.QueryRowContext(ctx, `select response from llm_cache where request_key = ?`, requestKey).Scan(&cachedResponse); cacheErr == nil {
-		if err := json.Unmarshal([]byte(cachedResponse), out); err != nil {
-			return nil, fmt.Errorf("decode cached AI response: %w", err)
+	e.logf("AI request model=%q cache=%t", e.model, useCache)
+	if useCache {
+		if blocked, blockErr := e.webRequestBlocked(ctx, requestKey); blockErr != nil {
+			return nil, blockErr
+		} else if blocked {
+			e.logf("AI request blocked by failure backoff model=%q", e.model)
+			return nil, errors.New("AI request is in failure backoff")
 		}
-		return nil, nil
-	} else if !errors.Is(cacheErr, sql.ErrNoRows) {
-		return nil, cacheErr
+		var cachedResponse string
+		if cacheErr := e.db.QueryRowContext(ctx, `select response from llm_cache where request_key = ?`, requestKey).Scan(&cachedResponse); cacheErr == nil {
+			if err := json.Unmarshal([]byte(cachedResponse), out); err != nil {
+				return nil, fmt.Errorf("decode cached AI response: %w", err)
+			}
+			e.logf("AI cache hit model=%q", e.model)
+			return nil, nil
+		} else if !errors.Is(cacheErr, sql.ErrNoRows) {
+			return nil, cacheErr
+		}
 	}
 	var lastErr error
 	for attempt := 1; attempt <= aiMaxAttempts; attempt++ {
@@ -626,19 +635,24 @@ func (e *Engine) aiRequest(ctx context.Context, payload any, out any) (*http.Res
 		req.Header.Set("X-Title", "textaday")
 		resp, err := e.client.Do(req)
 		if err != nil {
+			e.logf("AI request transport failure model=%q attempt=%d/%d error=%v", e.model, attempt, aiMaxAttempts, err)
 			lastErr = err
 			continue
 		}
+		e.logf("AI response model=%q attempt=%d/%d status=%d", e.model, attempt, aiMaxAttempts, resp.StatusCode)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			status := resp.StatusCode
 			message, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 			lastErr = fmt.Errorf("AI chat completion: %s: %s", resp.Status, strings.TrimSpace(string(message)))
+			e.logf("AI request HTTP failure model=%q attempt=%d/%d status=%d body_bytes=%d", e.model, attempt, aiMaxAttempts, status, len(message))
 			if readErr != nil {
 				lastErr = fmt.Errorf("%w (reading error body: %v)", lastErr, readErr)
 			}
 			if !retryableAIStatus(status) {
-				_ = e.recordWebFailure(ctx, requestKey)
+				if useCache {
+					_ = e.recordWebFailure(ctx, requestKey)
+				}
 				return nil, lastErr
 			}
 			continue
@@ -648,19 +662,31 @@ func (e *Engine) aiRequest(ctx context.Context, payload any, out any) (*http.Res
 		if readErr == nil {
 			decodeErr := json.Unmarshal(responseBody, out)
 			if decodeErr == nil {
-				if _, cacheErr := e.db.ExecContext(ctx, `insert into llm_cache(request_key, response, created_at) values(?, ?, ?) on conflict(request_key) do nothing`, requestKey, string(responseBody), time.Now().UTC().Format(time.RFC3339Nano)); cacheErr != nil {
-					return nil, cacheErr
+				if useCache {
+					if _, cacheErr := e.db.ExecContext(ctx, `insert into llm_cache(request_key, response, created_at) values(?, ?, ?) on conflict(request_key) do nothing`, requestKey, string(responseBody), time.Now().UTC().Format(time.RFC3339Nano)); cacheErr != nil {
+						return nil, cacheErr
+					}
+					_ = e.clearWebFailure(ctx, requestKey)
 				}
-				_ = e.clearWebFailure(ctx, requestKey)
 				return resp, nil
 			}
 			lastErr = fmt.Errorf("decode AI response: %w", decodeErr)
+			e.logf("AI response decode failure model=%q attempt=%d/%d body_bytes=%d error=%v", e.model, attempt, aiMaxAttempts, len(responseBody), decodeErr)
 		} else {
 			lastErr = fmt.Errorf("read AI response: %w", readErr)
 		}
 	}
-	_ = e.recordWebFailure(ctx, requestKey)
+	if useCache {
+		_ = e.recordWebFailure(ctx, requestKey)
+	}
+	e.logf("AI request failed model=%q attempts=%d error=%v", e.model, aiMaxAttempts, lastErr)
 	return nil, lastErr
+}
+
+func (e *Engine) logf(format string, args ...any) {
+	if e.logger != nil {
+		e.logger.Printf(format, args...)
+	}
 }
 
 func retryableAIStatus(status int) bool {

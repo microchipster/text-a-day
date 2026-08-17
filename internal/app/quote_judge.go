@@ -116,26 +116,12 @@ func (s *Service) quoteJudgeHealthCheck(ctx context.Context) error {
 		}},
 		MaxTokens: 1,
 	}
-	key := requestCacheKey("quote-health", apiKey, baseURL, models[0], "Reply with OK.")
-	if cached, ok, backoff := s.cachedRequest(key, cacheNow()); ok {
-		var response chatCompletionResponse
-		if err := json.Unmarshal([]byte(cached), &response); err == nil && len(response.Choices) > 0 {
-			return nil
-		}
-	} else if backoff {
-		return fmt.Errorf("AI quote judge health check is in failure backoff for model %q", models[0])
-	}
 	var response chatCompletionResponse
 	if err := s.chatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
-		_ = s.cacheRequestFailure(key, cacheNow())
 		return fmt.Errorf("AI quote judge health check failed for model %q: %w", models[0], err)
 	}
 	if len(response.Choices) == 0 {
-		_ = s.cacheRequestFailure(key, cacheNow())
 		return fmt.Errorf("AI quote judge health check returned no choices for model %q", models[0])
-	}
-	if data, err := json.Marshal(response); err == nil {
-		_ = s.cacheRequestSuccess(key, string(data))
 	}
 	return nil
 }
@@ -217,14 +203,17 @@ func (s *Service) chatCompletion(ctx context.Context, apiKey, baseURL string, pa
 		request.Header.Set("X-Title", "textaday")
 		response, err := client.Do(request)
 		if err != nil {
+			s.logf("AI chat completion transport failure model=%q endpoint=%q attempt=%d/%d error=%v", requestModel(payload), strings.TrimRight(baseURL, "/"), attempt, quoteJudgeMaxAttempts, err)
 			lastErr = err
 			continue
 		}
+		s.logf("AI chat completion response model=%q endpoint=%q attempt=%d/%d status=%d", requestModel(payload), strings.TrimRight(baseURL, "/"), attempt, quoteJudgeMaxAttempts, response.StatusCode)
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			status := response.StatusCode
 			message, readErr := io.ReadAll(io.LimitReader(response.Body, 4096))
 			response.Body.Close()
 			lastErr = fmt.Errorf("AI chat completion: %s: %s", response.Status, strings.TrimSpace(string(message)))
+			s.logf("AI chat completion HTTP failure model=%q attempt=%d/%d status=%d body_bytes=%d", requestModel(payload), attempt, quoteJudgeMaxAttempts, status, len(message))
 			if readErr != nil {
 				lastErr = fmt.Errorf("%w (reading error body: %v)", lastErr, readErr)
 			}
@@ -239,8 +228,17 @@ func (s *Service) chatCompletion(ctx context.Context, apiKey, baseURL string, pa
 			return nil
 		}
 		lastErr = fmt.Errorf("decode AI response: %w", decodeErr)
+		s.logf("AI chat completion decode failure model=%q attempt=%d/%d error=%v", requestModel(payload), attempt, quoteJudgeMaxAttempts, decodeErr)
 	}
+	s.logf("AI chat completion failed model=%q attempts=%d error=%v", requestModel(payload), quoteJudgeMaxAttempts, lastErr)
 	return lastErr
+}
+
+func requestModel(payload any) string {
+	if request, ok := payload.(chatCompletionRequest); ok {
+		return request.Model
+	}
+	return "unknown"
 }
 
 func retryableQuoteJudgeStatus(status int) bool {
