@@ -28,6 +28,7 @@ const summaryPromptVersion = 2
 const textADayHeaderWidth = 42
 const aiMaxAttempts = 3
 const aiRetryDelay = 250 * time.Millisecond
+const healthCheckMaxTokens = 128
 
 var errAIAPIKeyRequired = errors.New("text-a-day AI API key is required")
 var errAIModelRequired = errors.New("text-a-day AI model is required")
@@ -175,20 +176,24 @@ func (e *Engine) HealthCheck(ctx context.Context) error {
 			Role:    "user",
 			Content: "Reply with OK.",
 		}},
-		MaxTokens: 1,
+		MaxTokens: healthCheckMaxTokens,
 	}
 	var response chatCompletionResponse
 	if _, err := e.aiRequestWithCache(ctx, requestBody, &response, false); err != nil {
 		return fmt.Errorf("AI health check failed for model %q: %w", e.model, err)
 	}
 	if len(response.Choices) == 0 {
+		e.logf("AI health check returned no choices model=%q", e.model)
 		return fmt.Errorf("AI health check returned no choices for model %q", e.model)
 	}
-	content, err := responseContent(response.Choices[0].Message.Content)
+	choice := response.Choices[0]
+	content, err := responseContent(choice.Message.Content)
 	if err != nil {
+		e.logf("AI health check returned invalid content model=%q choices=%d content_bytes=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q error=%v", e.model, len(response.Choices), len(choice.Message.Content), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason, err)
 		return fmt.Errorf("AI health check returned invalid content for model %q: %w", e.model, err)
 	}
 	if strings.TrimSpace(content) == "" {
+		e.logf("AI health check returned empty content model=%q choices=%d content_bytes=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q", e.model, len(response.Choices), len(choice.Message.Content), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason)
 		return fmt.Errorf("AI health check returned empty content for model %q", e.model)
 	}
 	return nil
@@ -552,8 +557,11 @@ type chatMessage struct {
 
 type chatCompletionResponse struct {
 	Choices []struct {
-		Message struct {
-			Content json.RawMessage `json:"content"`
+		FinishReason string `json:"finish_reason"`
+		Message      struct {
+			Content          json.RawMessage `json:"content"`
+			Reasoning        json.RawMessage `json:"reasoning"`
+			ReasoningContent json.RawMessage `json:"reasoning_content"`
 		} `json:"message"`
 	} `json:"choices"`
 }

@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	quoteJudgeMaxAttempts = 3
-	quoteJudgeRetryDelay  = 250 * time.Millisecond
+	quoteJudgeMaxAttempts     = 3
+	quoteJudgeRetryDelay      = 250 * time.Millisecond
+	quoteJudgeHealthMaxTokens = 128
 )
 
 type chatCompletionRequest struct {
@@ -34,8 +35,11 @@ type chatMessage struct {
 
 type chatCompletionResponse struct {
 	Choices []struct {
-		Message struct {
-			Content json.RawMessage `json:"content"`
+		FinishReason string `json:"finish_reason"`
+		Message      struct {
+			Content          json.RawMessage `json:"content"`
+			Reasoning        json.RawMessage `json:"reasoning"`
+			ReasoningContent json.RawMessage `json:"reasoning_content"`
 		} `json:"message"`
 	} `json:"choices"`
 }
@@ -135,7 +139,7 @@ func (s *Service) quoteJudgeHealthCheck(ctx context.Context) error {
 			Role:    "user",
 			Content: "Reply with OK.",
 		}},
-		MaxTokens: 1,
+		MaxTokens: quoteJudgeHealthMaxTokens,
 	}
 	var response chatCompletionResponse
 	if err := s.chatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
@@ -144,11 +148,14 @@ func (s *Service) quoteJudgeHealthCheck(ctx context.Context) error {
 	if len(response.Choices) == 0 {
 		return fmt.Errorf("AI quote judge health check returned no choices for model %q", models[0])
 	}
-	content, err := chatResponseContent(response.Choices[0].Message.Content)
+	choice := response.Choices[0]
+	content, err := chatResponseContent(choice.Message.Content)
 	if err != nil {
+		s.logf("AI quote judge health check returned invalid content model=%q choices=%d content_bytes=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q error=%v", models[0], len(response.Choices), len(choice.Message.Content), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason, err)
 		return fmt.Errorf("AI quote judge health check returned invalid content for model %q: %w", models[0], err)
 	}
 	if strings.TrimSpace(content) == "" {
+		s.logf("AI quote judge health check returned empty content model=%q choices=%d content_bytes=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q", models[0], len(response.Choices), len(choice.Message.Content), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason)
 		return fmt.Errorf("AI quote judge health check returned empty content for model %q", models[0])
 	}
 	return nil

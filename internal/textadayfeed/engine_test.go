@@ -136,6 +136,9 @@ func TestEngineHealthCheckUsesConfiguredModel(t *testing.T) {
 		if request["model"] != "configured-model" {
 			t.Fatalf("unexpected health model: %#v", request["model"])
 		}
+		if request["max_tokens"] != float64(healthCheckMaxTokens) {
+			t.Fatalf("unexpected health max_tokens: %#v", request["max_tokens"])
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{{"message": map[string]any{"content": "OK"}}},
 		})
