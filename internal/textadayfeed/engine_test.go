@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -165,6 +166,28 @@ func TestEngineHealthCheckRequiresConfiguredModel(t *testing.T) {
 	defer engine.Close()
 	if err := engine.HealthCheck(context.Background()); !errors.Is(err, errAIModelRequired) {
 		t.Fatalf("expected model error, got %v", err)
+	}
+}
+
+func TestEngineHealthCheckRejectsEmptyContent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":""}}]}`)
+	}))
+	defer server.Close()
+
+	engine, err := New(t.TempDir(), "https://source.example.com", Options{
+		APIKey: "test-key",
+		Model:  "test-model",
+		APIURL: server.URL,
+	}, server.Client(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	if err := engine.HealthCheck(context.Background()); err == nil || !strings.Contains(err.Error(), "empty content") {
+		t.Fatalf("HealthCheck() error = %v, want empty-content failure", err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -30,6 +31,24 @@ func TestSaveLoadPreservesPinnedRoomID(t *testing.T) {
 	}
 	if loaded.Streams[0].Kind != model.StreamKindPublic {
 		t.Fatalf("unexpected kind: %s", loaded.Streams[0].Kind)
+	}
+}
+
+func TestLoadUsesProviderNeutralAIEnvironmentWhenConfigIsEmpty(t *testing.T) {
+	t.Setenv("TEXTADAY_AI_API_KEY", "environment-key")
+	t.Setenv("TEXTADAY_AI_MODEL", "environment-model")
+	t.Setenv("TEXTADAY_AI_URL", "https://ai.example.com/v1")
+	path := filepath.Join(t.TempDir(), "textaday.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TextADayAIAPIKey != "environment-key" || cfg.TextADayAIModel != "environment-model" || cfg.TextADayAIURL != "https://ai.example.com/v1" {
+		t.Fatalf("AI environment was not applied: key=%q model=%q url=%q", cfg.TextADayAIAPIKey, cfg.TextADayAIModel, cfg.TextADayAIURL)
 	}
 }
 

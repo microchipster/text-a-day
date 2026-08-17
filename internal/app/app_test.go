@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -471,6 +473,62 @@ func TestWordBoostRetriesEmptyResponse(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "word sentence boost response empty") {
 		t.Fatalf("missing empty response diagnostic: %s", logs.String())
+	}
+}
+
+func TestWordBoostEmptyResponseIsHardLoggedError(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{}})
+	}))
+	defer server.Close()
+
+	var logs bytes.Buffer
+	service := &Service{
+		logger:           log.New(&logs, "", 0),
+		quoteJudgeClient: server.Client(),
+	}
+	_, err := service.requestWordSentence(context.Background(), "key", server.URL+"/api/v1", "model", "word: sonder")
+	if err == nil || !strings.Contains(err.Error(), "AI response did not include choices") {
+		t.Fatalf("expected hard empty-response error, got %v", err)
+	}
+	if requests != wordBoostMaxAttempts {
+		t.Fatalf("got %d requests, want %d", requests, wordBoostMaxAttempts)
+	}
+	output := logs.String()
+	for _, message := range []string{"word sentence boost response empty", "word sentence boost hard failure", "AI response did not include choices"} {
+		if !strings.Contains(output, message) {
+			t.Fatalf("missing %q in logs: %s", message, output)
+		}
+	}
+}
+
+func TestWordBoostEmptyJSONSentenceIsHardError(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"sentence\":\"\"}"}}]}`)
+	}))
+	defer server.Close()
+
+	var logs bytes.Buffer
+	service := &Service{
+		config:           config.Config{TextADayAIAPIKey: "test-key"},
+		logger:           log.New(&logs, "", 0),
+		quoteJudgeClient: server.Client(),
+	}
+
+	_, err := service.requestWordSentence(context.Background(), "test-key", server.URL, "test-model", "make a sentence")
+	if err == nil || !strings.Contains(err.Error(), "non-empty sentence") {
+		t.Fatalf("requestWordSentence() error = %v, want empty JSON sentence error", err)
+	}
+	if got := requests.Load(); got != wordBoostMaxAttempts {
+		t.Fatalf("got %d requests, want %d", got, wordBoostMaxAttempts)
+	}
+	if !strings.Contains(logs.String(), "word sentence boost response invalid") || !strings.Contains(logs.String(), "word sentence boost hard failure") {
+		t.Fatalf("logs do not describe empty JSON response: %s", logs.String())
 	}
 }
 

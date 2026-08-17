@@ -184,6 +184,13 @@ func (e *Engine) HealthCheck(ctx context.Context) error {
 	if len(response.Choices) == 0 {
 		return fmt.Errorf("AI health check returned no choices for model %q", e.model)
 	}
+	content, err := responseContent(response.Choices[0].Message.Content)
+	if err != nil {
+		return fmt.Errorf("AI health check returned invalid content for model %q: %w", e.model, err)
+	}
+	if strings.TrimSpace(content) == "" {
+		return fmt.Errorf("AI health check returned empty content for model %q", e.model)
+	}
 	return nil
 }
 
@@ -546,9 +553,30 @@ type chatMessage struct {
 type chatCompletionResponse struct {
 	Choices []struct {
 		Message struct {
-			Content string `json:"content"`
+			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
+}
+
+func responseContent(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return text, nil
+	}
+	var parts []struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &parts); err == nil {
+		var builder strings.Builder
+		for _, part := range parts {
+			builder.WriteString(part.Text)
+		}
+		return builder.String(), nil
+	}
+	return "", errors.New("unsupported message content format")
 }
 
 func (e *Engine) summarizeViaAI(ctx context.Context, doc Document) (string, error) {
@@ -567,7 +595,11 @@ func (e *Engine) summarizeViaAI(ctx context.Context, doc Document) (string, erro
 	if len(response.Choices) == 0 {
 		return "", fmt.Errorf("model %s: AI response did not include choices", e.model)
 	}
-	summary := strings.TrimSpace(response.Choices[0].Message.Content)
+	summary, err := responseContent(response.Choices[0].Message.Content)
+	if err != nil {
+		return "", fmt.Errorf("model %s: AI response content is invalid: %w", e.model, err)
+	}
+	summary = strings.TrimSpace(summary)
 	summary = strings.Trim(summary, "\"`")
 	if summary == "" {
 		return "", fmt.Errorf("model %s: AI response was empty", e.model)

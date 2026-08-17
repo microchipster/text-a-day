@@ -468,6 +468,7 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 	}
 	if s.isWordSource(spec) {
 		if boosted, changed, boostErr := s.boostWordCandidate(ctx, spec, choice); boostErr != nil {
+			s.logf("word sentence boost hard failure stream=%q word=%q item=%q error=%v", spec.ID, choice.Title, choice.ItemID, boostErr)
 			return "", fmt.Errorf("word sentence boost for %s: %w", spec.ID, boostErr)
 		} else if changed {
 			choice = boosted
@@ -532,6 +533,7 @@ func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.T
 	}
 	if s.isWordSource(spec) {
 		if boosted, changed, err := s.boostWordCandidate(ctx, spec, choice); err != nil {
+			s.logf("word sentence boost hard failure stream=%q word=%q item=%q error=%v", spec.ID, choice.Title, choice.ItemID, err)
 			return PreviewResult{}, fmt.Errorf("word sentence boost for %s: %w", spec.ID, err)
 		} else if changed {
 			choice = boosted
@@ -603,6 +605,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	}
 	if selected && s.isWordSource(spec) {
 		if boosted, changed, err := s.boostWordCandidate(ctx, spec, choice); err != nil {
+			s.logf("word sentence boost hard failure stream=%q word=%q item=%q error=%v", spec.ID, choice.Title, choice.ItemID, err)
 			return "", fmt.Errorf("word sentence boost for %s: %w", spec.ID, err)
 		} else if changed {
 			choice = boosted

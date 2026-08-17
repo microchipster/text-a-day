@@ -79,11 +79,18 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 	if cached, ok, backoff := s.cachedRequest(key, cacheNow()); ok {
 		var result wordBoostResult
 		if err := json.Unmarshal([]byte(cached), &result); err == nil {
-			s.logf("word sentence boost cache hit model=%q", modelName)
-			return result, nil
-		}
-		if strings.TrimSpace(cached) != "" {
-			return wordBoostResult{Sentence: normalizeWordSentence(cached)}, nil
+			if strings.TrimSpace(result.Sentence) != "" {
+				s.logf("word sentence boost cache hit model=%q", modelName)
+				return result, nil
+			}
+			s.logf("word sentence boost cache invalid model=%q error=empty sentence", modelName)
+		} else if strings.TrimSpace(cached) != "" {
+			sentence := normalizeWordSentence(cached)
+			if sentence != "" {
+				s.logf("word sentence boost legacy cache hit model=%q", modelName)
+				return wordBoostResult{Sentence: sentence}, nil
+			}
+			s.logf("word sentence boost cache invalid model=%q error=empty response", modelName)
 		}
 	} else if backoff {
 		s.logf("word sentence boost blocked by failure backoff model=%q", modelName)
@@ -122,7 +129,12 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 			s.logf("word sentence boost response empty model=%q attempt=%d/%d choices=0", modelName, attempt, wordBoostMaxAttempts)
 			continue
 		}
-		content := response.Choices[0].Message.Content
+		content, contentErr := chatResponseContent(response.Choices[0].Message.Content)
+		if contentErr != nil {
+			lastErr = contentErr
+			s.logf("word sentence boost response invalid model=%q attempt=%d/%d error=%v", modelName, attempt, wordBoostMaxAttempts, contentErr)
+			continue
+		}
 		result, err := decodeWordBoost(content)
 		if err != nil {
 			lastErr = err
@@ -142,7 +154,9 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 		lastErr = errors.New("AI response was empty")
 	}
 	_ = s.cacheRequestFailure(key, cacheNow())
-	return wordBoostResult{}, fmt.Errorf("word sentence boost failed after %d attempts: %w", wordBoostMaxAttempts, lastErr)
+	finalErr := fmt.Errorf("word sentence boost failed after %d attempts: %w", wordBoostMaxAttempts, lastErr)
+	s.logf("word sentence boost hard failure model=%q attempts=%d error=%v", modelName, wordBoostMaxAttempts, finalErr)
+	return wordBoostResult{}, finalErr
 }
 
 func decodeWordBoost(raw string) (wordBoostResult, error) {
@@ -174,6 +188,7 @@ func decodeWordBoost(raw string) (wordBoostResult, error) {
 				}
 			}
 		}
+		return wordBoostResult{}, errors.New("AI response JSON did not include a non-empty sentence")
 	}
 	if sentence := recoverTruncatedSentence(raw); sentence != "" {
 		return wordBoostResult{Sentence: normalizeWordSentence(sentence)}, nil

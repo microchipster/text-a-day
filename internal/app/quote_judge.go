@@ -35,9 +35,30 @@ type chatMessage struct {
 type chatCompletionResponse struct {
 	Choices []struct {
 		Message struct {
-			Content string `json:"content"`
+			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
+}
+
+func chatResponseContent(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return text, nil
+	}
+	var parts []struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &parts); err == nil {
+		var builder strings.Builder
+		for _, part := range parts {
+			builder.WriteString(part.Text)
+		}
+		return builder.String(), nil
+	}
+	return "", errors.New("unsupported message content format")
 }
 
 func (s *Service) isQuoteSource(spec model.StreamSpec) bool {
@@ -123,6 +144,13 @@ func (s *Service) quoteJudgeHealthCheck(ctx context.Context) error {
 	if len(response.Choices) == 0 {
 		return fmt.Errorf("AI quote judge health check returned no choices for model %q", models[0])
 	}
+	content, err := chatResponseContent(response.Choices[0].Message.Content)
+	if err != nil {
+		return fmt.Errorf("AI quote judge health check returned invalid content for model %q: %w", models[0], err)
+	}
+	if strings.TrimSpace(content) == "" {
+		return fmt.Errorf("AI quote judge health check returned empty content for model %q", models[0])
+	}
 	return nil
 }
 
@@ -155,7 +183,9 @@ func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, mod
 		}
 		if len(response.Choices) == 0 {
 			lastErr = errors.New("AI response did not include choices")
-		} else if decision, err := decodeQuoteDecision(response.Choices[0].Message.Content); err == nil {
+		} else if content, contentErr := chatResponseContent(response.Choices[0].Message.Content); contentErr != nil {
+			lastErr = contentErr
+		} else if decision, err := decodeQuoteDecision(content); err == nil {
 			data, marshalErr := json.Marshal(decision)
 			if marshalErr != nil {
 				return quoteDecision{}, marshalErr

@@ -115,6 +115,7 @@ func Load(path string) (Config, error) {
 			if err := cfg.Save(path); err != nil {
 				return Config{}, err
 			}
+			applyAIEnvironment(&cfg)
 			return cfg, nil
 		}
 		return Config{}, err
@@ -142,6 +143,7 @@ func Load(path string) (Config, error) {
 	if cfg.DefaultDailyTime == "" {
 		cfg.DefaultDailyTime = "09:00"
 	}
+	applyAIEnvironment(&cfg)
 	migrateTextADay(&cfg)
 	migrateQuoteCorpus(&cfg)
 	return cfg, nil
@@ -175,6 +177,22 @@ func (c Config) Validate() error {
 	}
 	if (c.MatrixHomeserver == "") != (c.MatrixAccessToken == "") {
 		return errors.New("matrix homeserver and access token must be configured together")
+	}
+	if strings.TrimSpace(c.TextADayAIAPIKey) != "" {
+		if strings.TrimSpace(c.TextADayAIModel) == "" {
+			return errors.New("text-a-day AI model must be configured when API key is set")
+		}
+		if strings.TrimSpace(c.TextADayAIURL) == "" {
+			return errors.New("text-a-day AI URL must be configured when API key is set")
+		}
+	}
+	if strings.TrimSpace(c.QuoteAIAPIKey) != "" {
+		if strings.TrimSpace(c.QuoteAIModel) == "" && strings.TrimSpace(c.TextADayAIModel) == "" {
+			return errors.New("quote AI model must be configured when API key is set")
+		}
+		if strings.TrimSpace(c.QuoteAIURL) == "" && strings.TrimSpace(c.TextADayAIURL) == "" {
+			return errors.New("quote AI URL must be configured when API key is set")
+		}
 	}
 	if c.MatrixEnabled() {
 		if strings.TrimSpace(c.MatrixUserID) == "" {
@@ -215,6 +233,36 @@ func (c Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+func applyAIEnvironment(cfg *Config) {
+	if strings.TrimSpace(cfg.TextADayAIAPIKey) == "" {
+		cfg.TextADayAIAPIKey = firstEnvironmentValue("TEXTADAY_AI_API_KEY", "TEXT_A_DAY_AI_API_KEY")
+	}
+	if strings.TrimSpace(cfg.TextADayAIModel) == "" {
+		cfg.TextADayAIModel = firstEnvironmentValue("TEXTADAY_AI_MODEL", "TEXT_A_DAY_AI_MODEL")
+	}
+	if strings.TrimSpace(cfg.TextADayAIURL) == "" {
+		cfg.TextADayAIURL = firstEnvironmentValue("TEXTADAY_AI_URL", "TEXT_A_DAY_AI_URL")
+	}
+	if strings.TrimSpace(cfg.QuoteAIAPIKey) == "" {
+		cfg.QuoteAIAPIKey = firstEnvironmentValue("TEXTADAY_QUOTE_AI_API_KEY", "TEXTADAY_AI_API_KEY", "TEXT_A_DAY_AI_API_KEY")
+	}
+	if strings.TrimSpace(cfg.QuoteAIModel) == "" {
+		cfg.QuoteAIModel = firstEnvironmentValue("TEXTADAY_QUOTE_AI_MODEL", "TEXTADAY_AI_MODEL", "TEXT_A_DAY_AI_MODEL")
+	}
+	if strings.TrimSpace(cfg.QuoteAIURL) == "" {
+		cfg.QuoteAIURL = firstEnvironmentValue("TEXTADAY_QUOTE_AI_URL", "TEXTADAY_AI_URL", "TEXT_A_DAY_AI_URL")
+	}
+}
+
+func firstEnvironmentValue(names ...string) string {
+	for _, name := range names {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func (c Config) Location() (*time.Location, error) {
