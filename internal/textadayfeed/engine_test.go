@@ -125,6 +125,31 @@ func TestEngineSummarizesViaAI(t *testing.T) {
 	}
 }
 
+func TestEngineHealthCheckAcceptsReasoningContent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"finish_reason": "length",
+				"message": map[string]any{
+					"content":           "",
+					"reasoning":         "model reached the provider",
+					"reasoning_content": "model reached the provider",
+				},
+			}},
+		})
+	}))
+	defer server.Close()
+
+	engine, err := New(t.TempDir(), server.URL, Options{APIKey: "test-key", Model: "configured-model", APIURL: server.URL}, server.Client(), nil)
+	if err != nil {
+		t.Fatalf("new engine: %v", err)
+	}
+	defer engine.Close()
+	if err := engine.HealthCheck(context.Background()); err != nil {
+		t.Fatalf("health check should accept reasoning content: %v", err)
+	}
+}
+
 func TestEngineHealthCheckUsesConfiguredModel(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

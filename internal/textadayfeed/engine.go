@@ -187,7 +187,7 @@ func (e *Engine) HealthCheck(ctx context.Context) error {
 		return fmt.Errorf("AI health check returned no choices for model %q", e.model)
 	}
 	choice := response.Choices[0]
-	content, err := responseContent(choice.Message.Content)
+	content, err := responseContent(choice.Message)
 	if err != nil {
 		e.logf("AI health check returned invalid content model=%q choices=%d content_bytes=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q error=%v", e.model, len(response.Choices), len(choice.Message.Content), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason, err)
 		return fmt.Errorf("AI health check returned invalid content for model %q: %w", e.model, err)
@@ -555,18 +555,29 @@ type chatMessage struct {
 	Content string `json:"content"`
 }
 
+type responseMessage struct {
+	Content          json.RawMessage `json:"content"`
+	Reasoning        json.RawMessage `json:"reasoning"`
+	ReasoningContent json.RawMessage `json:"reasoning_content"`
+}
+
 type chatCompletionResponse struct {
 	Choices []struct {
-		FinishReason string `json:"finish_reason"`
-		Message      struct {
-			Content          json.RawMessage `json:"content"`
-			Reasoning        json.RawMessage `json:"reasoning"`
-			ReasoningContent json.RawMessage `json:"reasoning_content"`
-		} `json:"message"`
+		FinishReason string          `json:"finish_reason"`
+		Message      responseMessage `json:"message"`
 	} `json:"choices"`
 }
 
-func responseContent(raw json.RawMessage) (string, error) {
+func responseContent(msg responseMessage) (string, error) {
+	raw := msg.Content
+	if len(raw) == 0 || string(raw) == "null" || string(raw) == `""` {
+		for _, candidate := range []json.RawMessage{msg.Reasoning, msg.ReasoningContent} {
+			if len(candidate) > 0 && string(candidate) != "null" && string(candidate) != `""` {
+				raw = candidate
+				break
+			}
+		}
+	}
 	if len(raw) == 0 || string(raw) == "null" {
 		return "", nil
 	}
@@ -603,7 +614,7 @@ func (e *Engine) summarizeViaAI(ctx context.Context, doc Document) (string, erro
 	if len(response.Choices) == 0 {
 		return "", fmt.Errorf("model %s: AI response did not include choices", e.model)
 	}
-	summary, err := responseContent(response.Choices[0].Message.Content)
+	summary, err := responseContent(response.Choices[0].Message)
 	if err != nil {
 		return "", fmt.Errorf("model %s: AI response content is invalid: %w", e.model, err)
 	}

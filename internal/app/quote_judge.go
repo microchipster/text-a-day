@@ -33,18 +33,29 @@ type chatMessage struct {
 	Content string `json:"content"`
 }
 
+type responseMessage struct {
+	Content          json.RawMessage `json:"content"`
+	Reasoning        json.RawMessage `json:"reasoning"`
+	ReasoningContent json.RawMessage `json:"reasoning_content"`
+}
+
 type chatCompletionResponse struct {
 	Choices []struct {
-		FinishReason string `json:"finish_reason"`
-		Message      struct {
-			Content          json.RawMessage `json:"content"`
-			Reasoning        json.RawMessage `json:"reasoning"`
-			ReasoningContent json.RawMessage `json:"reasoning_content"`
-		} `json:"message"`
+		FinishReason string          `json:"finish_reason"`
+		Message      responseMessage `json:"message"`
 	} `json:"choices"`
 }
 
-func chatResponseContent(raw json.RawMessage) (string, error) {
+func chatResponseContent(msg responseMessage) (string, error) {
+	raw := msg.Content
+	if len(raw) == 0 || string(raw) == "null" || string(raw) == `""` {
+		for _, candidate := range []json.RawMessage{msg.Reasoning, msg.ReasoningContent} {
+			if len(candidate) > 0 && string(candidate) != "null" && string(candidate) != `""` {
+				raw = candidate
+				break
+			}
+		}
+	}
 	if len(raw) == 0 || string(raw) == "null" {
 		return "", nil
 	}
@@ -149,7 +160,7 @@ func (s *Service) quoteJudgeHealthCheck(ctx context.Context) error {
 		return fmt.Errorf("AI quote judge health check returned no choices for model %q", models[0])
 	}
 	choice := response.Choices[0]
-	content, err := chatResponseContent(choice.Message.Content)
+	content, err := chatResponseContent(choice.Message)
 	if err != nil {
 		s.logf("AI quote judge health check returned invalid content model=%q choices=%d content_bytes=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q error=%v", models[0], len(response.Choices), len(choice.Message.Content), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason, err)
 		return fmt.Errorf("AI quote judge health check returned invalid content for model %q: %w", models[0], err)
@@ -190,7 +201,7 @@ func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, mod
 		}
 		if len(response.Choices) == 0 {
 			lastErr = errors.New("AI response did not include choices")
-		} else if content, contentErr := chatResponseContent(response.Choices[0].Message.Content); contentErr != nil {
+		} else if content, contentErr := chatResponseContent(response.Choices[0].Message); contentErr != nil {
 			lastErr = contentErr
 		} else if decision, err := decodeQuoteDecision(content); err == nil {
 			data, marshalErr := json.Marshal(decision)

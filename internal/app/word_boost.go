@@ -100,7 +100,7 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 		Model:       modelName,
 		Temperature: 0.6,
 		TopP:        1,
-		MaxTokens:   120,
+		MaxTokens:   512,
 		Messages: []chatMessage{
 			{Role: "system", Content: "You improve vocabulary example sentences. Return JSON only: {\"sentence\":\"...\"}. Keep the sentence faithful, vivid, and natural. If unsure, lightly polish the existing sentence rather than changing the meaning."},
 			{Role: "user", Content: prompt},
@@ -129,7 +129,7 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 			s.logf("word sentence boost response empty model=%q attempt=%d/%d choices=0", modelName, attempt, wordBoostMaxAttempts)
 			continue
 		}
-		content, contentErr := chatResponseContent(response.Choices[0].Message.Content)
+		content, contentErr := chatResponseContent(response.Choices[0].Message)
 		if contentErr != nil {
 			lastErr = contentErr
 			s.logf("word sentence boost response invalid model=%q attempt=%d/%d error=%v", modelName, attempt, wordBoostMaxAttempts, contentErr)
