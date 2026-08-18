@@ -49,14 +49,6 @@ type chatCompletionResponse struct {
 func chatResponseContent(msg responseMessage) (string, error) {
 	raw := msg.Content
 	if len(raw) == 0 || string(raw) == "null" || string(raw) == `""` {
-		for _, candidate := range []json.RawMessage{msg.Reasoning, msg.ReasoningContent} {
-			if len(candidate) > 0 && string(candidate) != "null" && string(candidate) != `""` {
-				raw = candidate
-				break
-			}
-		}
-	}
-	if len(raw) == 0 || string(raw) == "null" {
 		return "", nil
 	}
 	var text string
@@ -166,10 +158,23 @@ func (s *Service) quoteJudgeHealthCheck(ctx context.Context) error {
 		return fmt.Errorf("AI quote judge health check returned invalid content for model %q: %w", models[0], err)
 	}
 	if strings.TrimSpace(content) == "" {
+		if chatResponseHasReasoning(choice.Message) {
+			s.logf("AI quote judge health check accepted reasoning-only response model=%q choices=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q", models[0], len(response.Choices), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason)
+			return nil
+		}
 		s.logf("AI quote judge health check returned empty content model=%q choices=%d content_bytes=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q", models[0], len(response.Choices), len(choice.Message.Content), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason)
 		return fmt.Errorf("AI quote judge health check returned empty content for model %q", models[0])
 	}
 	return nil
+}
+
+func chatResponseHasReasoning(msg responseMessage) bool {
+	for _, candidate := range []json.RawMessage{msg.Reasoning, msg.ReasoningContent} {
+		if len(candidate) > 0 && string(candidate) != "null" && string(candidate) != `""` {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, modelName, prompt string) (quoteDecision, error) {

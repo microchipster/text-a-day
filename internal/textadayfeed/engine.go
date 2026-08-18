@@ -193,6 +193,10 @@ func (e *Engine) HealthCheck(ctx context.Context) error {
 		return fmt.Errorf("AI health check returned invalid content for model %q: %w", e.model, err)
 	}
 	if strings.TrimSpace(content) == "" {
+		if responseHasReasoning(choice.Message) {
+			e.logf("AI health check accepted reasoning-only response model=%q choices=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q", e.model, len(response.Choices), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason)
+			return nil
+		}
 		e.logf("AI health check returned empty content model=%q choices=%d content_bytes=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q", e.model, len(response.Choices), len(choice.Message.Content), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason)
 		return fmt.Errorf("AI health check returned empty content for model %q", e.model)
 	}
@@ -571,14 +575,6 @@ type chatCompletionResponse struct {
 func responseContent(msg responseMessage) (string, error) {
 	raw := msg.Content
 	if len(raw) == 0 || string(raw) == "null" || string(raw) == `""` {
-		for _, candidate := range []json.RawMessage{msg.Reasoning, msg.ReasoningContent} {
-			if len(candidate) > 0 && string(candidate) != "null" && string(candidate) != `""` {
-				raw = candidate
-				break
-			}
-		}
-	}
-	if len(raw) == 0 || string(raw) == "null" {
 		return "", nil
 	}
 	var text string
@@ -596,6 +592,15 @@ func responseContent(msg responseMessage) (string, error) {
 		return builder.String(), nil
 	}
 	return "", errors.New("unsupported message content format")
+}
+
+func responseHasReasoning(msg responseMessage) bool {
+	for _, candidate := range []json.RawMessage{msg.Reasoning, msg.ReasoningContent} {
+		if len(candidate) > 0 && string(candidate) != "null" && string(candidate) != `""` {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) summarizeViaAI(ctx context.Context, doc Document) (string, error) {

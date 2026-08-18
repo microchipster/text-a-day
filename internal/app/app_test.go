@@ -284,7 +284,7 @@ func TestRunStreamFailsWhenQuoteJudgeIsUnavailable(t *testing.T) {
 	}
 }
 
-func TestPreviewStreamBoostsWordSentence(t *testing.T) {
+func TestPreviewStreamKeepsCorpusSentenceWithoutAI(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	dir := t.TempDir()
 	corpusPath := filepath.Join(dir, "words.csv")
@@ -294,6 +294,73 @@ func TestPreviewStreamBoostsWordSentence(t *testing.T) {
 		t.Fatalf("write corpus: %v", err)
 	}
 	if err := os.WriteFile(dictionaryPath, []byte(`{"sonder":{"definition":"awareness of other minds","etymology":"from modern English","synonyms":["empathy","awareness"],"antonyms":["insularity"],"examples":["The poem captured sonder."],"translations":["French: conscience"]}}`), 0o644); err != nil {
+		t.Fatalf("write dictionary: %v", err)
+	}
+	if err := os.WriteFile(rhymePath, []byte(`{"sonder":["ponder","wander"]}`), 0o644); err != nil {
+		t.Fatalf("write rhymes: %v", err)
+	}
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Path != "/api/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"sentence":"Sonder drifted through the station like a secret constellation."}`}}},
+		})
+	}))
+	defer server.Close()
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TextADayAIAPIKey = "summary-key"
+	cfg.TextADayAIModel = "summary-model"
+	cfg.TextADayAIURL = server.URL + "/api/v1"
+	cfg.Streams = []model.StreamSpec{{
+		ID:        "word-of-the-day",
+		Name:      "Word of the Day",
+		Kind:      model.StreamKindPublic,
+		Room:      model.RoomSpec{Name: "Word of the Day"},
+		Schedule:  model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
+		Source:    model.SourceSpec{Kind: "vocab_csv", Path: corpusPath, DictionaryPath: dictionaryPath, RhymePath: rhymePath},
+		Selection: model.SelectionSpec{FreshFirst: true, MaxCandidates: 128},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	service.quoteJudgeClient = server.Client()
+	result, err := service.PreviewStream(context.Background(), "word-of-the-day", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("preview stream: %v", err)
+	}
+	if requests != 0 {
+		t.Fatalf("got %d AI requests, want none with a deterministic corpus sentence", requests)
+	}
+	if got := result.Candidate.Metadata["sentence"]; got != "The train carried a hush of strangers." {
+		t.Fatalf("deterministic corpus sentence was not preserved %q", got)
+	}
+	if _, ok := result.Candidate.Metadata["sentence_original"]; ok {
+		t.Fatalf("deterministic sentence should not carry sentence_original: %+v", result.Candidate.Metadata)
+	}
+	if !strings.Contains(result.Candidate.Body, "an awareness of the lives of others") || !strings.Contains(result.Candidate.Body, "The train carried a hush of strangers.") {
+		t.Fatalf("unexpected body: %q", result.Candidate.Body)
+	}
+}
+
+func TestPreviewStreamBoostsWordSentenceWithoutCorpusSentence(t *testing.T) {
+	configPath := t.TempDir() + "/textaday.json"
+	dir := t.TempDir()
+	corpusPath := filepath.Join(dir, "words.csv")
+	dictionaryPath := filepath.Join(dir, "dictionary.json")
+	rhymePath := filepath.Join(dir, "rhymes.json")
+	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,\n"), 0o644); err != nil {
+		t.Fatalf("write corpus: %v", err)
+	}
+	if err := os.WriteFile(dictionaryPath, []byte(`{"sonder":{"definition":"awareness of other minds","etymology":"from modern English","synonyms":["empathy","awareness"],"antonyms":["insularity"],"translations":["French: conscience"]}}`), 0o644); err != nil {
 		t.Fatalf("write dictionary: %v", err)
 	}
 	if err := os.WriteFile(rhymePath, []byte(`{"sonder":["ponder","wander"]}`), 0o644); err != nil {
@@ -354,9 +421,6 @@ func TestPreviewStreamBoostsWordSentence(t *testing.T) {
 	if got := result.Candidate.Metadata["sentence"]; got != "Sonder drifted through the station like a secret constellation." {
 		t.Fatalf("unexpected boosted sentence %q", got)
 	}
-	if got := result.Candidate.Metadata["sentence_original"]; got != "The train carried a hush of strangers." {
-		t.Fatalf("unexpected original sentence %q", got)
-	}
 	if !strings.Contains(result.Candidate.Body, "an awareness of the lives of others") || !strings.Contains(result.Candidate.Body, "Sonder drifted through the station like a secret constellation.") {
 		t.Fatalf("unexpected boosted body: %q", result.Candidate.Body)
 	}
@@ -366,7 +430,7 @@ func TestRunStreamFailsWhenWordBoostIsUnavailable(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	dir := t.TempDir()
 	corpusPath := filepath.Join(dir, "words.csv")
-	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,The train carried a hush of strangers.\n"), 0o644); err != nil {
+	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,\n"), 0o644); err != nil {
 		t.Fatalf("write corpus: %v", err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -418,7 +482,7 @@ func TestRunStreamFailsWhenWordBoostIsUnavailable(t *testing.T) {
 func TestWordBoostRetriesEmptyResponse(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "textaday.json")
 	corpusPath := filepath.Join(t.TempDir(), "words.csv")
-	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,The train carried a hush of strangers.\n"), 0o644); err != nil {
+	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,\n"), 0o644); err != nil {
 		t.Fatalf("write corpus: %v", err)
 	}
 	requests := 0
@@ -532,6 +596,36 @@ func TestWordBoostEmptyJSONSentenceIsHardError(t *testing.T) {
 	}
 }
 
+func TestWordBoostReasoningContentIsNeverUsedAsSentence(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"","reasoning":"We need to output JSON only. The word is 14 july but actually it's Bastille Day."}}]}`)
+	}))
+	defer server.Close()
+
+	var logs bytes.Buffer
+	service := &Service{
+		logger:           log.New(&logs, "", 0),
+		quoteJudgeClient: server.Client(),
+	}
+	_, err := service.requestWordSentence(context.Background(), "test-key", server.URL, "test-model", "make a sentence")
+	if err == nil {
+		t.Fatal("expected hard error when only reasoning is returned")
+	}
+	if got := requests.Load(); got != wordBoostMaxAttempts {
+		t.Fatalf("got %d requests, want %d", got, wordBoostMaxAttempts)
+	}
+	output := logs.String()
+	if strings.Contains(output, "Bastille Day") {
+		t.Fatalf("chain-of-thought reasoning leaked into logs: %s", output)
+	}
+	if !strings.Contains(output, "AI response was empty") {
+		t.Fatalf("expected empty-response diagnostic, got: %s", output)
+	}
+}
+
 func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "textaday.json")
 	dir := t.TempDir()
@@ -592,7 +686,7 @@ func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 		"📅 Tuesday · 11 August 2026",
 		boldWordTitle("sonder"),
 		"📖 awareness of other minds",
-		"💬 Sonder drifted through the station like a secret constellation.",
+		"💬 The train carried a hush of strangers.",
 		"➕ empathy, awareness\n➖ insularity",
 		"🎵 ponder, wander",
 	} {

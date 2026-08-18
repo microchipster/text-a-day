@@ -27,6 +27,31 @@ func (s *Service) isWordSource(spec model.StreamSpec) bool {
 }
 
 func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec, candidate model.Candidate) (model.Candidate, bool, error) {
+	if sentence := strings.TrimSpace(candidate.Metadata["sentence"]); sentence != "" {
+		s.logf("word sentence boost skipped word=%q using deterministic sentence", candidate.Title)
+		return candidate, false, nil
+	}
+	if examples := strings.TrimSpace(candidate.Metadata["examples"]); examples != "" {
+		items := strings.Split(examples, "\n")
+		if first := strings.TrimSpace(items[0]); first != "" {
+			boosted := candidate
+			boosted.Metadata = cloneMetadata(candidate.Metadata)
+			boosted.Metadata["sentence"] = first
+			remaining := make([]string, 0, len(items)-1)
+			for _, item := range items[1:] {
+				if item = strings.TrimSpace(item); item != "" {
+					remaining = append(remaining, item)
+				}
+			}
+			if len(remaining) == 0 {
+				delete(boosted.Metadata, "examples")
+			} else {
+				boosted.Metadata["examples"] = strings.Join(remaining, "\n")
+			}
+			s.logf("word sentence boost skipped word=%q using dictionary example", candidate.Title)
+			return boosted, true, nil
+		}
+	}
 	apiKey := strings.TrimSpace(s.config.TextADayAIAPIKey)
 	if apiKey == "" {
 		return candidate, false, nil
@@ -55,15 +80,6 @@ func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec,
 	}
 	boosted := applyWordSentenceBoost(candidate, result.Sentence)
 	boosted.Metadata = cloneMetadata(boosted.Metadata)
-	if len(result.Synonyms) > 0 {
-		boosted.Metadata["synonyms"] = strings.Join(result.Synonyms, ", ")
-	}
-	if len(result.Antonyms) > 0 {
-		boosted.Metadata["antonyms"] = strings.Join(result.Antonyms, ", ")
-	}
-	if len(result.Rhymes) > 0 {
-		boosted.Metadata["rhymes"] = strings.Join(result.Rhymes, ", ")
-	}
 	return boosted, true, nil
 }
 
@@ -202,7 +218,25 @@ func decodeWordBoost(raw string) (wordBoostResult, error) {
 	if raw == "" {
 		return wordBoostResult{}, errors.New("AI response was empty")
 	}
+	if !plausibleWordSentence(raw) {
+		return wordBoostResult{}, fmt.Errorf("AI response was not a plausible sentence (%d bytes)", len(raw))
+	}
 	return wordBoostResult{Sentence: normalizeWordSentence(raw)}, nil
+}
+
+func plausibleWordSentence(raw string) bool {
+	if raw == "" || len(raw) > 320 {
+		return false
+	}
+	last := raw[len(raw)-1]
+	if last == '.' || last == '!' || last == '?' || last == '"' {
+		return true
+	}
+	var lastRune rune
+	for _, r := range raw {
+		lastRune = r
+	}
+	return lastRune == '”' || lastRune == '’'
 }
 
 func wordListValue(value any) []string {
@@ -522,7 +556,7 @@ func wordBoostPrompt(spec model.StreamSpec, candidate model.Candidate) string {
 	var builder strings.Builder
 	builder.WriteString("Write one vivid example sentence for this vocabulary word.\n")
 	builder.WriteString("Use creative license, but stay faithful to the meaning. Make it memorable, stylish, and natural.\n")
-	builder.WriteString("Return JSON only as {\"sentence\":\"...\",\"synonyms\":[\"...\"],\"antonyms\":[\"...\"],\"rhymes\":[\"...\"]}. Give 3-6 concise synonyms, 2-4 useful antonyms, and 4-8 genuine rhymes when known. Never invent a rhyme; use an empty array when unsure. Do not add bullets, commentary, or more than one example sentence.\n\n")
+	builder.WriteString("Return JSON only as {\"sentence\":\"...\"}. Do not add bullets, commentary, or more than one example sentence.\n\n")
 	fmt.Fprintf(&builder, "stream: %s\n", spec.ID)
 	fmt.Fprintf(&builder, "word: %s\n", strings.TrimSpace(candidate.Title))
 	if meaning := strings.TrimSpace(candidate.Metadata["meaning"]); meaning != "" {
