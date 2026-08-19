@@ -1107,3 +1107,109 @@ func TestFormatDMCommandSetsPrivateWordHistogram(t *testing.T) {
 		t.Fatalf("unexpected histogram path %q", updated.Source.HistogramPath)
 	}
 }
+
+func TestServiceHealthCheck(t *testing.T) {
+	t.Run("verifies text-a-day and quote judge when configured", func(t *testing.T) {
+		textRequests := 0
+		quoteRequests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["model"] == "text-model" {
+				textRequests++
+			} else if body["model"] == "quote-model" {
+				quoteRequests++
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": "OK"}}},
+			})
+		}))
+		defer server.Close()
+
+		configPath := filepath.Join(t.TempDir(), "textaday.json")
+		cfg := config.Default()
+		cfg.DataDir = t.TempDir()
+		cfg.TextADayAIAPIKey = "text-key"
+		cfg.TextADayAIModel = "text-model"
+		cfg.TextADayAIURL = server.URL
+		cfg.QuoteAIAPIKey = "quote-key"
+		cfg.QuoteAIModel = "quote-model"
+		cfg.QuoteAIURL = server.URL
+		cfg.Streams = []model.StreamSpec{
+			{
+				ID:        "text-stream",
+				Kind:      model.StreamKindPublic,
+				Room:      model.RoomSpec{Name: "Text Stream"},
+				Source:    model.SourceSpec{Kind: "text_a_day", URL: server.URL},
+				Schedule:  model.ScheduleSpec{DailyAt: "09:00", Timezone: "UTC"},
+				Selection: model.SelectionSpec{FreshFirst: true, MaxCandidates: 10},
+			},
+			{
+				ID:        "quote-stream",
+				Kind:      model.StreamKindPublic,
+				Room:      model.RoomSpec{Name: "Quote Stream"},
+				Source:    model.SourceSpec{Kind: "quote_text", Path: "/dev/null"},
+				Schedule:  model.ScheduleSpec{DailyAt: "09:15", Timezone: "UTC"},
+				Selection: model.SelectionSpec{FreshFirst: true, MaxCandidates: 10},
+			},
+		}
+		if err := cfg.Save(configPath); err != nil {
+			t.Fatalf("save config: %v", err)
+		}
+		var logs bytes.Buffer
+		service, err := New(context.Background(), configPath, log.New(&logs, "", 0))
+		if err != nil {
+			t.Fatalf("new service: %v", err)
+		}
+		service.quoteJudgeClient = server.Client()
+
+		if err := service.HealthCheck(context.Background()); err != nil {
+			t.Fatalf("HealthCheck() unexpected error: %v", err)
+		}
+		if textRequests == 0 || quoteRequests == 0 {
+			t.Fatalf("expected both health checks to execute: text=%d, quote=%d", textRequests, quoteRequests)
+		}
+		if !strings.Contains(logs.String(), "AI health check passed") {
+			t.Fatalf("missing health check pass log: %s", logs.String())
+		}
+	})
+
+	t.Run("fails when text-a-day health check fails", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "server error", http.StatusInternalServerError)
+		}))
+		defer server.Close()
+
+		configPath := filepath.Join(t.TempDir(), "textaday.json")
+		cfg := config.Default()
+		cfg.DataDir = t.TempDir()
+		cfg.TextADayAIAPIKey = "text-key"
+		cfg.TextADayAIModel = "text-model"
+		cfg.TextADayAIURL = server.URL
+		cfg.Streams = []model.StreamSpec{
+			{
+				ID:        "text-stream",
+				Kind:      model.StreamKindPublic,
+				Room:      model.RoomSpec{Name: "Text Stream"},
+				Source:    model.SourceSpec{Kind: "text_a_day", URL: server.URL},
+				Schedule:  model.ScheduleSpec{DailyAt: "09:00", Timezone: "UTC"},
+				Selection: model.SelectionSpec{FreshFirst: true, MaxCandidates: 10},
+			},
+		}
+		if err := cfg.Save(configPath); err != nil {
+			t.Fatalf("save config: %v", err)
+		}
+		var logs bytes.Buffer
+		service, err := New(context.Background(), configPath, log.New(&logs, "", 0))
+		if err != nil {
+			t.Fatalf("new service: %v", err)
+		}
+
+		if err := service.HealthCheck(context.Background()); err == nil {
+			t.Fatal("HealthCheck() expected error when backend fails, got nil")
+		}
+		if !strings.Contains(logs.String(), "Text A Day AI health check failed") {
+			t.Fatalf("missing failure log: %s", logs.String())
+		}
+	})
+}

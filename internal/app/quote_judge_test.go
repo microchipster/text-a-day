@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"textaday/internal/config"
 	"textaday/internal/model"
 )
 
@@ -88,4 +89,64 @@ func TestAIChatCompletionReportsErrorBody(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "invalid model") {
 		t.Fatalf("expected AI error body, got %v", err)
 	}
+}
+
+func TestQuoteJudgeHealthCheck(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": "OK"}}},
+			})
+		}))
+		defer server.Close()
+
+		service := &Service{
+			config:           config.Config{QuoteAIAPIKey: "key", QuoteAIURL: server.URL, QuoteAIModel: "model-1"},
+			quoteJudgeClient: server.Client(),
+		}
+		if err := service.quoteJudgeHealthCheck(context.Background()); err != nil {
+			t.Fatalf("quoteJudgeHealthCheck() unexpected error: %v", err)
+		}
+	})
+
+	t.Run("accepts reasoning-only response", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"content":           "",
+						"reasoning_content": "thinking about OK",
+					},
+				}},
+			})
+		}))
+		defer server.Close()
+
+		service := &Service{
+			config:           config.Config{QuoteAIAPIKey: "key", QuoteAIURL: server.URL, QuoteAIModel: "model-1"},
+			quoteJudgeClient: server.Client(),
+		}
+		if err := service.quoteJudgeHealthCheck(context.Background()); err != nil {
+			t.Fatalf("quoteJudgeHealthCheck() should accept reasoning content: %v", err)
+		}
+	})
+
+	t.Run("rejects empty response", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{"content": ""},
+				}},
+			})
+		}))
+		defer server.Close()
+
+		service := &Service{
+			config:           config.Config{QuoteAIAPIKey: "key", QuoteAIURL: server.URL, QuoteAIModel: "model-1"},
+			quoteJudgeClient: server.Client(),
+		}
+		if err := service.quoteJudgeHealthCheck(context.Background()); err == nil || !strings.Contains(err.Error(), "empty content") {
+			t.Fatalf("quoteJudgeHealthCheck() = %v, want empty content error", err)
+		}
+	})
 }
