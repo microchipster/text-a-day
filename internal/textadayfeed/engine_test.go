@@ -66,6 +66,39 @@ func TestEngineFetchParseAndCache(t *testing.T) {
 	}
 }
 
+func TestCleanSummaryStripsPlayedBackPrompt(t *testing.T) {
+	sourceBlock := "--- SOURCE ENTRY ---\n{\"day_key\": \"2026-07-06\"}\n--- END SOURCE ENTRY ---"
+
+	// Whole prompt echoed back, then the actual summary.
+	input := "Write the companion summary for this Text A Day entry. Follow all instructions exactly and use only the source data between the delimiters. Output only the companion summary text, with nothing else.\n\n" + sourceBlock + "\n\nThe passage is a meditation on wandering.\n"
+	if got := cleanSummary(input); got != "The passage is a meditation on wandering." {
+		t.Fatalf("cleanSummary() with echoed prompt = %q, want only summary text", got)
+	}
+
+	// Prefixes that models commonly prepend.
+	for _, prefix := range []string{"Here is the companion summary:", "Companion summary:", "Companion note:", "Summary:", "The companion summary is:", "AI Summary:"} {
+		if got := cleanSummary(prefix + " A short note."); got != "A short note." {
+			t.Fatalf("cleanSummary() with prefix %q = %q, want only summary text", prefix, got)
+		}
+	}
+
+	// Plain summary passed through untouched.
+	if got := cleanSummary("  A clean summary. "); got != "A clean summary." {
+		t.Fatalf("cleanSummary() plain = %q, want unchanged text", got)
+	}
+}
+
+func TestAiPromptIncludesSourceEntryLayout(t *testing.T) {
+	doc := Document{DayKey: "2026-07-06", Fields: map[string]string{"title": "Example Title"}}
+	prompt := aiPrompt(doc)
+	if !strings.Contains(prompt, "--- SOURCE ENTRY ---") || !strings.Contains(prompt, "--- END SOURCE ENTRY ---") {
+		t.Fatalf("aiPrompt() missing source entry delimiters: %q", prompt)
+	}
+	if !strings.Contains(prompt, "Output only the companion summary text") {
+		t.Fatalf("aiPrompt() missing explicit output-only instruction: %q", prompt)
+	}
+}
+
 func TestEngineSummarizesViaAI(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

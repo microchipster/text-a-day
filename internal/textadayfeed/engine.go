@@ -24,11 +24,14 @@ import (
 )
 
 const DefaultBaseURL = "https://www.itssauquet.com/pilot"
-const summaryPromptVersion = 2
+const summaryPromptVersion = 3
 const textADayHeaderWidth = 42
 const aiMaxAttempts = 3
 const aiRetryDelay = 250 * time.Millisecond
 const healthCheckMaxTokens = 128
+
+const sourceEntryStartMarker = "--- SOURCE ENTRY ---"
+const sourceEntryEndMarker = "--- END SOURCE ENTRY ---"
 
 var errAIAPIKeyRequired = errors.New("text-a-day AI API key is required")
 var errAIModelRequired = errors.New("text-a-day AI model is required")
@@ -608,7 +611,7 @@ func (e *Engine) summarizeViaAI(ctx context.Context, doc Document) (string, erro
 		Model:     e.model,
 		MaxTokens: 512,
 		Messages: []chatMessage{
-			{Role: "system", Content: "You are a graduate-level English professor writing a short companion note for a daily text. Analyze only the source entry supplied by the user. Never invent or import text, names, scenes, facts, or context from another work. Return one short paragraph of plain text. Explain literary meaning and old-fashioned or poetic language for an educated non-specialist. Preserve intelligence and educational value; clarify and contextualize rather than repeat the source. Include an obvious useful lesson or fact only when directly relevant. Do not use quotation marks, headings, bullets, metadata, or a preamble. Keep it short, lively, and suitable for a large chat room."},
+			{Role: "system", Content: "You are a graduate-level English professor writing a short companion note for a daily text. Analyze only the source entry supplied by the user. Never invent or import text, names, scenes, facts, or context from another work. Return one short paragraph of plain text. Explain literary meaning and old-fashioned or poetic language for an educated non-specialist. Preserve intelligence and educational value; clarify and contextualize rather than repeat the source. Include an obvious useful lesson or fact only when directly relevant. Do not use quotation marks, headings, bullets, metadata, or a preamble. Keep it short, lively, and suitable for a large chat room. Never repeat, quote, or restate the instructions or the source entry."},
 			{Role: "user", Content: aiPrompt(doc)},
 		},
 	}
@@ -628,7 +631,41 @@ func (e *Engine) summarizeViaAI(ctx context.Context, doc Document) (string, erro
 	if summary == "" {
 		return "", fmt.Errorf("model %s: AI response was empty", e.model)
 	}
-	return summary, nil
+	clean := cleanSummary(summary)
+	if strings.TrimSpace(clean) == "" {
+		return "", fmt.Errorf("model %s: AI response contained only the prompt or source entry", e.model)
+	}
+	return clean, nil
+}
+
+func cleanSummary(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	entryEnd := strings.LastIndex(cleaned, sourceEntryEndMarker)
+	if entryEnd >= 0 {
+		if previous := strings.LastIndex(cleaned[:entryEnd], sourceEntryStartMarker); previous >= 0 {
+			cleaned = cleaned[entryEnd+len(sourceEntryEndMarker):]
+		}
+	}
+	for _, marker := range []string{
+		"Write the companion summary for this Text A Day entry.",
+		"Follow all instructions exactly and use only the source data between the delimiters.",
+		"Here is the companion summary:",
+		"The companion summary is:",
+		"AI Summary:",
+		"Companion summary:",
+		"Companion note:",
+		"Summary:",
+	} {
+		for {
+			idx := strings.Index(cleaned, marker)
+			if idx < 0 {
+				break
+			}
+			cleaned = cleaned[:idx] + cleaned[idx+len(marker):]
+		}
+	}
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	return strings.TrimSpace(cleaned)
 }
 
 func aiPrompt(doc Document) string {
@@ -641,7 +678,7 @@ func aiPrompt(doc Document) string {
 		"fields":  fields,
 	}
 	data, _ := json.MarshalIndent(payload, "", "  ")
-	return "Write the companion summary for this Text A Day entry. Follow all instructions exactly and use only the source data between the delimiters.\n\n--- SOURCE ENTRY ---\n" + string(data) + "\n--- END SOURCE ENTRY ---"
+	return "Write the companion summary for this Text A Day entry. Follow all instructions exactly and use only the source data between the delimiters. Output only the companion summary text, with nothing else.\n\n" + sourceEntryStartMarker + "\n" + string(data) + "\n" + sourceEntryEndMarker
 }
 
 func (e *Engine) aiRequest(ctx context.Context, payload any, out any) (*http.Response, error) {
