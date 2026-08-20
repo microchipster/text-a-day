@@ -548,8 +548,13 @@ func loadSkipWords(ctx context.Context, paths ...string) (map[string]struct{}, e
 }
 
 func shouldSkipCorpusCandidate(candidate model.Candidate, skipWords map[string]struct{}, kind string) bool {
-	if isNumericOrInvalidWord(candidate.Title) && isVocabKind(kind) {
-		return true
+	if isVocabKind(kind) {
+		if isNumericOrInvalidWord(candidate.Title) {
+			return true
+		}
+		if word, ok := candidate.Metadata["word"]; ok && isNumericOrInvalidWord(word) {
+			return true
+		}
 	}
 	if len(skipWords) == 0 {
 		return false
@@ -575,6 +580,11 @@ func isVocabKind(kind string) bool {
 	return k == "vocab_csv" || k == "vocab" || k == "dictionary" || strings.Contains(k, "vocab")
 }
 
+var romanNumeralTokens = map[string]struct{}{
+	"i": {}, "ii": {}, "iii": {}, "iv": {}, "v": {}, "vi": {}, "vii": {}, "viii": {}, "ix": {}, "x": {},
+	"xi": {}, "xii": {}, "xiii": {}, "xiv": {}, "xv": {}, "xvi": {}, "xvii": {}, "xviii": {}, "xix": {}, "xx": {},
+}
+
 func isNumericOrInvalidWord(text string) bool {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -589,7 +599,20 @@ func isNumericOrInvalidWord(text string) bool {
 			letterCount++
 		}
 	}
-	return letterCount < 2
+	if letterCount < 2 {
+		return true
+	}
+	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !unicode.IsLetter(r)
+	})
+	if len(words) > 0 {
+		if _, isRoman := romanNumeralTokens[words[0]]; isRoman {
+			if len(words) > 1 || (words[0] != "i" && words[0] != "v" && words[0] != "x") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func normalizeWord(text string) string {

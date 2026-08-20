@@ -42,7 +42,7 @@ func TestCorpusSourceSkipsKnownVocabWords(t *testing.T) {
 func TestCorpusSourceSkipsNumericAndOrdinalWords(t *testing.T) {
 	dir := t.TempDir()
 	corpus := filepath.Join(dir, "vocab.csv")
-	if err := os.WriteFile(corpus, []byte("1,140th,ordinal,The 140th item.\n2,1st,first,The first item.\n3,3-d,three-dimensional,3-d shape.\n4,100,hundred,One hundred.\n5,11-plus,exam,The 11-plus examination.\n6,lucid,clear,A lucid mind.\n"), 0o600); err != nil {
+	if err := os.WriteFile(corpus, []byte("1,140th,ordinal,The 140th item.\n2,1st,first,The first item.\n3,3-d,three-dimensional,3-d shape.\n4,100,hundred,One hundred.\n5,11-plus,exam,The 11-plus examination.\n6,2 chronicles,book,Genealogies.\n7,II Chronicles,book,Genealogies.\n8,lucid,clear,A lucid mind.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus}}
