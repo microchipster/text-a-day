@@ -63,3 +63,5 @@ func (p *MatrixPoster) SetCommandHandler(func(context.Context, string) (string, 
 func (p *MatrixPoster) SetCommandStreamHandler(func(context.Context, string, func(string) error) error) {
 }
 func (p *MatrixPoster) SetDMCommandHandler(func(context.Context, string, string) (string, error)) {}
+func (p *MatrixPoster) SetDMCommandStreamHandler(func(context.Context, string, string, func(string) error) error) {
+}

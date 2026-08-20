@@ -39,6 +39,25 @@ func TestCorpusSourceSkipsKnownVocabWords(t *testing.T) {
 	}
 }
 
+func TestCorpusSourceSkipsNumericAndOrdinalWords(t *testing.T) {
+	dir := t.TempDir()
+	corpus := filepath.Join(dir, "vocab.csv")
+	if err := os.WriteFile(corpus, []byte("1,140th,ordinal,The 140th item.\n2,1st,first,The first item.\n3,3-d,three-dimensional,3-d shape.\n4,100,hundred,One hundred.\n5,lucid,clear,A lucid mind.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus}}
+	candidates, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatalf("candidates: %v", err)
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("expected only 1 non-numeric candidate (lucid), got %d: %+v", len(candidates), candidates)
+	}
+	if candidates[0].Title != "lucid" {
+		t.Fatalf("expected candidate title 'lucid', got %q", candidates[0].Title)
+	}
+}
+
 func TestCorpusSourceUsesWordHistogramForBias(t *testing.T) {
 	dir := t.TempDir()
 	corpus := filepath.Join(dir, "vocab.csv")

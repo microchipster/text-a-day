@@ -193,7 +193,7 @@ func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, mod
 		TopP:        1,
 		MaxTokens:   120,
 		Messages: []chatMessage{
-			{Role: "system", Content: "You judge whether text is a self-contained quote of the day. Reject narrative, scene setting, plot exposition, erotic passages, dialogue fragments, and book or chapter excerpts even when attribution is present. Approve unusual but self-contained insights. Reply with JSON only: {\"approve\":true|false,\"reason\":\"short reason\"}. If genuinely unsure, approve."},
+			{Role: "system", Content: "You judge whether text is a self-contained quote of the day. Reject narrative excerpts, scene setting, plot exposition, erotic/sexual passages, crude or vulgar language, graphic trauma/substance abuse depictions, personal grievances/diary entries, dialogue fragments, and book/chapter excerpts even when attribution is present. Approve unusual but self-contained philosophical, literary, or insightful thoughts. Reply with JSON only: {\"approve\":true|false,\"reason\":\"short reason\"}. If genuinely unsure, approve."},
 			{Role: "user", Content: prompt},
 		},
 	}
@@ -385,10 +385,11 @@ func quoteJudgePrompt(spec model.StreamSpec, candidate model.Candidate) string {
 	var builder strings.Builder
 	builder.WriteString("Assess whether this candidate is a good quote of the day.\n")
 	builder.WriteString("Approve self-contained statements expressing an idea, observation, argument, or insight, including unusual or literary wording.\n")
-	builder.WriteString("Reject narrative excerpts: scene setting, plot exposition, character description, erotic or sexual passages, dialogue fragments, chapter/book excerpts, and text that needs surrounding context. Also reject filler, nonsense, duplicated boilerplate, and non-quote text.\n")
-	builder.WriteString("A named author does not make story prose a quote. Judge the text itself. If genuinely unsure after these tests, approve. Return JSON only.\n\n")
+	builder.WriteString("Reject narrative excerpts: scene setting, plot exposition, character description, erotic or sexual passages, crude/vulgar language, graphic depictions of substance abuse/trauma, personal grievance/diary entries, dialogue fragments, chapter/book excerpts, and text that needs surrounding context. Also reject filler, nonsense, duplicated boilerplate, and non-quote text.\n")
+	builder.WriteString("A named author does not make story prose or personal anecdotes a quote. Judge the text itself. If genuinely unsure after these tests, approve. Return JSON only.\n\n")
 	builder.WriteString("Calibration examples (follow these labels):\n")
 	builder.WriteString("BAD — Brittany Comeaux, Deliverance: a narrative passage about the kingdom of Daldussa invading Cierith, murdering its king and queen, and their young daughter watching in horror.\n")
+	builder.WriteString("BAD — Ashly Lorenzana, Speed Needles: \"My family was a mess, and in an act of utter desperation, I found myself smoking crack with my mom.\"\n")
 	builder.WriteString("GOOD — Henry Havelock Ellis: \"What we call progress is the exchange of one nuisance for another nuisance.\"\n")
 	builder.WriteString("GOOD — Sunday Adelaja: \"Tragically though, it is that same life that is often least treasured or valued by men who possess it.\"\n")
 	builder.WriteString("BAD — Stormzy: \"It was my dream to come to Oxford and study political science.\"\n\n")

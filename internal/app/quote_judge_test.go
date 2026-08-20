@@ -63,6 +63,7 @@ func TestQuoteJudgePromptIncludesCalibrationExamples(t *testing.T) {
 	prompt := quoteJudgePrompt(model.StreamSpec{ID: "quotes"}, model.Candidate{Title: "Example", Body: "A candidate."})
 	for _, want := range []string{
 		"BAD — Brittany Comeaux, Deliverance",
+		"BAD — Ashly Lorenzana, Speed Needles",
 		"GOOD — Henry Havelock Ellis",
 		"What we call progress is the exchange of one nuisance for another nuisance.",
 		"GOOD — Sunday Adelaja",

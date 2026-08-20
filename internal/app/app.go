@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"textaday/internal/config"
@@ -41,6 +42,15 @@ type Service struct {
 	manager          *management.Handler
 	location         *time.Location
 	configPath       string
+	runMu            sync.Mutex
+}
+
+// lockRun serializes state-mutating stream operations (selection, posting,
+// history updates) so concurrent commands and scheduled runs cannot pick or
+// post the same candidate twice or interleave selection state.
+func (s *Service) lockRun() func() {
+	s.runMu.Lock()
+	return s.runMu.Unlock
 }
 
 func (s *Service) logf(format string, args ...any) {
@@ -117,6 +127,11 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 		SetDMCommandHandler(func(context.Context, string, string) (string, error))
 	}); ok {
 		matrixPoster.SetDMCommandHandler(svc.FormatDMCommand)
+	}
+	if matrixPoster, ok := svc.poster.(interface {
+		SetDMCommandStreamHandler(func(context.Context, string, string, func(string) error) error)
+	}); ok {
+		matrixPoster.SetDMCommandStreamHandler(svc.StreamDMCommand)
 	}
 	if matrixPoster, ok := svc.poster.(interface{ SetPublicAdminUserIDs([]string) }); ok {
 		matrixPoster.SetPublicAdminUserIDs(cfg.MatrixPublicAdminUserIDs)
@@ -329,7 +344,7 @@ func (s *Service) RunDue(ctx context.Context, now time.Time) ([]string, error) {
 		if !claimed {
 			continue
 		}
-		output, err := s.runStream(ctx, spec, now)
+		output, err := s.RunStream(ctx, spec.ID, now)
 		if err != nil {
 			return outputs, fmt.Errorf("stream %q failed: %w", spec.ID, err)
 		}
@@ -339,6 +354,7 @@ func (s *Service) RunDue(ctx context.Context, now time.Time) ([]string, error) {
 }
 
 func (s *Service) RunStream(ctx context.Context, streamID string, now time.Time) (string, error) {
+	defer s.lockRun()()
 	spec, ok := s.streamSpec(streamID)
 	if !ok {
 		return "", fmt.Errorf("unknown stream %q", streamID)
@@ -350,6 +366,7 @@ func (s *Service) RunStream(ctx context.Context, streamID string, now time.Time)
 }
 
 func (s *Service) RepeatStream(ctx context.Context, streamID string, now time.Time) (string, error) {
+	defer s.lockRun()()
 	spec, ok := s.streamSpec(streamID)
 	if !ok {
 		return "", fmt.Errorf("unknown stream %q", streamID)
@@ -418,6 +435,7 @@ func normalizeWordTitle(value string) string {
 }
 
 func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time) (string, error) {
+	defer s.lockRun()()
 	spec, ok := s.streamSpec(streamID)
 	if !ok {
 		return "", fmt.Errorf("unknown stream %q", streamID)
@@ -462,9 +480,41 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 	if hasLast {
 		excludedID, excludedFingerprint = last.ItemID, last.ContentFingerprint
 	}
-	choice, decision, err := s.selector.PickNext(now, streamID, s.selectionRoomID(spec), candidates, s.store, excludedID, excludedFingerprint)
-	if err != nil {
-		return "", err
+	choice := model.Candidate{}
+	decision := selection.Decision{}
+	selected := false
+	if s.isQuoteSource(spec) {
+		for attempts := 0; attempts < len(candidates); attempts++ {
+			choice, decision, err = s.selector.PickNext(now, streamID, s.selectionRoomID(spec), candidates, s.store, excludedID, excludedFingerprint)
+			if err != nil {
+				break
+			}
+			reject, reason, judged, judgeErr := s.shouldSkipQuoteCandidate(ctx, spec, choice)
+			if judgeErr != nil {
+				return "", fmt.Errorf("judge quote %q for stream %q: %w", choice.ItemID, spec.ID, judgeErr)
+			}
+			if !judged || !reject {
+				selected = true
+				break
+			}
+			if reason == "" {
+				reason = "quote rejected by AI judge"
+			}
+			if err := s.store.MarkNeverShow(choice.ItemID, reason); err != nil {
+				s.logger.Printf("quote judge rejected %s but failed to mark never-show: %v", choice.ItemID, err)
+				break
+			}
+			s.logger.Printf("quote judge rejected %s: %s", choice.ItemID, reason)
+		}
+		if !selected {
+			return "", fmt.Errorf("all quote candidates were rejected by AI for stream %q", spec.ID)
+		}
+	} else {
+		choice, decision, err = s.selector.PickNext(now, streamID, s.selectionRoomID(spec), candidates, s.store, excludedID, excludedFingerprint)
+		if err != nil {
+			return "", err
+		}
+		selected = true
 	}
 	if s.isWordSource(spec) {
 		if boosted, changed, boostErr := s.boostWordCandidate(ctx, spec, choice); boostErr != nil {
@@ -495,6 +545,7 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 }
 
 func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.Time) (PreviewResult, error) {
+	defer s.lockRun()()
 	spec, ok := s.streamSpec(streamID)
 	if !ok {
 		return PreviewResult{}, fmt.Errorf("unknown stream %q", streamID)
@@ -521,15 +572,41 @@ func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.T
 			return PreviewResult{}, fmt.Errorf("quote stream %q has no attributable quotes", spec.ID)
 		}
 	}
-	var choice model.Candidate
-	var decision selection.Decision
-	if s.isWordSource(spec) {
-		choice, decision, err = s.selector.PickForward(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec), state.LastItemID)
+	choice := model.Candidate{}
+	decision := selection.Decision{}
+	selected := false
+	if s.isQuoteSource(spec) {
+		for attempts := 0; attempts < len(candidates); attempts++ {
+			choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+			if err != nil {
+				break
+			}
+			reject, reason, judged, judgeErr := s.shouldSkipQuoteCandidate(ctx, spec, choice)
+			if judgeErr != nil {
+				return PreviewResult{}, fmt.Errorf("judge quote %q for stream %q: %w", choice.ItemID, spec.ID, judgeErr)
+			}
+			if !judged || !reject {
+				selected = true
+				break
+			}
+			if reason == "" {
+				reason = "quote rejected by AI judge"
+			}
+			if err := s.store.MarkNeverShow(choice.ItemID, reason); err != nil {
+				s.logger.Printf("quote judge rejected %s but failed to mark never-show: %v", choice.ItemID, err)
+				break
+			}
+			s.logger.Printf("quote judge rejected %s: %s", choice.ItemID, reason)
+		}
+		if !selected {
+			return PreviewResult{}, fmt.Errorf("all quote candidates were rejected by AI for stream %q", spec.ID)
+		}
 	} else {
 		choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
-	}
-	if err != nil {
-		return PreviewResult{}, err
+		if err != nil {
+			return PreviewResult{}, err
+		}
+		selected = true
 	}
 	if s.isWordSource(spec) {
 		if boosted, changed, err := s.boostWordCandidate(ctx, spec, choice); err != nil {
@@ -593,11 +670,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 			return "", fmt.Errorf("all quote candidates were rejected by AI for stream %q", spec.ID)
 		}
 	} else {
-		if s.isWordSource(spec) {
-			choice, decision, err = s.selector.PickForward(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec), state.LastItemID)
-		} else {
-			choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
-		}
+		choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
 		if err != nil {
 			return "", fmt.Errorf("select candidate for stream %q: %w", spec.ID, err)
 		}
@@ -1416,6 +1489,10 @@ func (s *Service) StreamCommand(ctx context.Context, input string, send func(str
 }
 
 func (s *Service) FormatDMCommand(ctx context.Context, userID, input string) (string, error) {
+	return s.FormatDMCommandStream(ctx, userID, input, nil)
+}
+
+func (s *Service) FormatDMCommandStream(ctx context.Context, userID, input string, send func(string) error) (string, error) {
 	if userID == "" {
 		return "user id is required", nil
 	}
@@ -1426,7 +1503,15 @@ func (s *Service) FormatDMCommand(ctx context.Context, userID, input string) (st
 		}
 		return s.setPrivateWordHistogram(ctx, userID, fields[1])
 	}
-	return s.manager.Handle(ctx, input, time.Now().UTC())
+	return s.manager.HandleStream(ctx, input, time.Now().UTC(), send)
+}
+
+func (s *Service) StreamDMCommand(ctx context.Context, userID, input string, send func(string) error) error {
+	output, err := s.FormatDMCommandStream(ctx, userID, input, send)
+	if err == nil && strings.TrimSpace(output) != "" && send != nil {
+		return send(output)
+	}
+	return err
 }
 
 func (s *Service) setPrivateWordHistogram(ctx context.Context, userID, histogramPath string) (string, error) {

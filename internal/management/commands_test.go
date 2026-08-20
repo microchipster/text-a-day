@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +99,25 @@ func (f *joinControlPlane) InviteUserToSpace(_ context.Context, _, userID string
 func (f *mirrorControlPlane) RegisterStream(_ context.Context, spec model.StreamSpec) error {
 	f.registered = append(f.registered, spec)
 	return nil
+}
+
+type failingControlPlane struct {
+	fakeControlPlane
+	failOn map[string]bool
+}
+
+func (f failingControlPlane) NextStream(ctx context.Context, streamID string, _ time.Time) (string, error) {
+	if f.failOn[streamID] {
+		return "", errors.New("no candidates for " + streamID)
+	}
+	return f.fakeControlPlane.NextStream(ctx, streamID, time.Now())
+}
+
+func (f failingControlPlane) RepeatStream(ctx context.Context, streamID string, _ time.Time) (string, error) {
+	if f.failOn[streamID] {
+		return "", errors.New("no candidates for " + streamID)
+	}
+	return f.fakeControlPlane.RepeatStream(ctx, streamID, time.Now())
 }
 
 func TestHandleHelp(t *testing.T) {
@@ -197,13 +217,18 @@ func TestHandleAllStreamsSendsLinkedRepliesIndividually(t *testing.T) {
 		if err != nil || output != "" {
 			t.Fatalf("%s: output=%q err=%v", command, output, err)
 		}
-		if len(replies) != len(streams) {
-			t.Fatalf("%s: got %d replies, want %d: %#v", command, len(replies), len(streams), replies)
+		expectedReplies := len(streams) + 1 + len(streams) + 1 // initial ACK + per-stream progress + per-stream result + finish ACK
+		if len(replies) != expectedReplies {
+			t.Fatalf("%s: got %d replies, want %d: %#v", command, len(replies), expectedReplies, replies)
 		}
+		foundLinks := 0
 		for _, reply := range replies {
-			if !strings.Contains(reply, "https://matrix.to/#/") {
-				t.Fatalf("%s reply missing Matrix link: %q", command, reply)
+			if strings.Contains(reply, "https://matrix.to/#/") {
+				foundLinks++
 			}
+		}
+		if foundLinks != len(streams) {
+			t.Fatalf("%s: expected %d link replies, got %d", command, len(streams), foundLinks)
 		}
 	}
 	if len(runIDs) != len(streams)*2 {
@@ -275,5 +300,102 @@ func TestHandleUndeploy(t *testing.T) {
 	}
 	if output == "" {
 		t.Fatal("expected undeploy output")
+	}
+}
+
+func TestHandleStreamFeedbackUpdates(t *testing.T) {
+	runIDs := []string{}
+	h := New(fakeControlPlane{
+		streams: []model.StreamSpec{
+			{ID: "quote-of-the-day", Kind: model.StreamKindPublic, Room: model.RoomSpec{RoomID: "!quote:example.com"}},
+			{ID: "word-of-the-day", Kind: model.StreamKindPublic, Room: model.RoomSpec{RoomID: "!word:example.com"}},
+		},
+		runIDs: &runIDs,
+	})
+
+	messages := []string{}
+	send := func(msg string) error {
+		messages = append(messages, msg)
+		return nil
+	}
+
+	out, err := h.HandleStream(context.Background(), "next all", time.Now(), send)
+	if err != nil {
+		t.Fatalf("HandleStream next all: %v", err)
+	}
+	if out != "" {
+		t.Fatalf("expected empty final return string when send callback used, got %q", out)
+	}
+	if len(messages) < 4 {
+		t.Fatalf("expected at least 4 streamed messages (start ack, per stream progress & posts, finish ack), got %d: %#v", len(messages), messages)
+	}
+	if !strings.Contains(messages[0], "⏳ Advancing \"next all\" across 2 public stream(s)...") {
+		t.Fatalf("unexpected initial ACK: %q", messages[0])
+	}
+	if !strings.Contains(messages[len(messages)-1], "✅ Finished \"next all\"") {
+		t.Fatalf("unexpected completion message: %q", messages[len(messages)-1])
+	}
+
+	singleMessages := []string{}
+	singleSend := func(msg string) error {
+		singleMessages = append(singleMessages, msg)
+		return nil
+	}
+	singleOut, err := h.HandleStream(context.Background(), "next quote-of-the-day", time.Now(), singleSend)
+	if err != nil {
+		t.Fatalf("HandleStream next single: %v", err)
+	}
+	if !strings.Contains(singleOut, "next") {
+		t.Fatalf("expected single return output containing next, got %q", singleOut)
+	}
+	if len(singleMessages) != 1 || !strings.Contains(singleMessages[0], "⏳ Advancing stream quote-of-the-day...") {
+		t.Fatalf("expected single stream ACK, got %#v", singleMessages)
+	}
+}
+
+func TestHandleStreamAllContinuesAcrossStreamFailure(t *testing.T) {
+	runIDs := []string{}
+	h := New(failingControlPlane{
+		fakeControlPlane: fakeControlPlane{
+			streams: []model.StreamSpec{
+				{ID: "quote-of-the-day", Kind: model.StreamKindPublic, Room: model.RoomSpec{RoomID: "!quote:example.com"}},
+				{ID: "word-of-the-day", Kind: model.StreamKindPublic, Room: model.RoomSpec{RoomID: "!word:example.com"}},
+			},
+			runIDs: &runIDs,
+		},
+		failOn: map[string]bool{"quote-of-the-day": true},
+	})
+
+	messages := []string{}
+	send := func(msg string) error {
+		messages = append(messages, msg)
+		return nil
+	}
+
+	out, err := h.HandleStream(context.Background(), "next all", time.Now(), send)
+	if err == nil || !strings.Contains(err.Error(), "quote-of-the-day") {
+		t.Fatalf("expected aggregated error mentioning failing stream, got: %v", err)
+	}
+	if out != "" {
+		t.Fatalf("expected empty final return string when send callback used, got %q", out)
+	}
+	joined := strings.Join(messages, "\n")
+	if !strings.Contains(joined, "❌ quote-of-the-day failed") {
+		t.Fatalf("expected a failure notice for the failing stream: %#v", messages)
+	}
+	if !strings.Contains(joined, "next:word-of-the-day") && !strings.Contains(joined, "word-of-the-day") {
+		t.Fatalf("expected healthy stream to still advance: %#v", messages)
+	}
+	if !strings.Contains(joined, "⚠️ Finished \"next all\" with 1 failure(s)") {
+		t.Fatalf("expected failure-aware finish notice: %#v", messages)
+	}
+	foundLinks := 0
+	for _, reply := range messages {
+		if strings.Contains(reply, "https://matrix.to/#/") {
+			foundLinks++
+		}
+	}
+	if foundLinks != 1 {
+		t.Fatalf("expected exactly 1 room link (healthy stream result), got %d", foundLinks)
 	}
 }

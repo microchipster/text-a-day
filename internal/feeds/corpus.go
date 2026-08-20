@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"textaday/internal/model"
 
@@ -547,6 +548,9 @@ func loadSkipWords(ctx context.Context, paths ...string) (map[string]struct{}, e
 }
 
 func shouldSkipCorpusCandidate(candidate model.Candidate, skipWords map[string]struct{}, kind string) bool {
+	if isNumericOrInvalidWord(candidate.Title) && isVocabKind(kind) {
+		return true
+	}
 	if len(skipWords) == 0 {
 		return false
 	}
@@ -556,7 +560,7 @@ func shouldSkipCorpusCandidate(candidate model.Candidate, skipWords map[string]s
 	if _, ok := skipWords[normalizeWord(candidate.Title)]; ok {
 		return true
 	}
-	if strings.Contains(strings.ToLower(kind), "vocab") {
+	if isVocabKind(kind) {
 		if word, ok := candidate.Metadata["word"]; ok {
 			if _, skip := skipWords[normalizeWord(word)]; skip {
 				return true
@@ -564,6 +568,28 @@ func shouldSkipCorpusCandidate(candidate model.Candidate, skipWords map[string]s
 		}
 	}
 	return false
+}
+
+func isVocabKind(kind string) bool {
+	k := strings.ToLower(NormalizeKind(kind))
+	return k == "vocab_csv" || k == "vocab" || k == "dictionary" || strings.Contains(k, "vocab")
+}
+
+func isNumericOrInvalidWord(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return true
+	}
+	hasLetter := false
+	for _, r := range text {
+		if unicode.IsDigit(r) {
+			return true
+		}
+		if unicode.IsLetter(r) {
+			hasLetter = true
+		}
+	}
+	return !hasLetter
 }
 
 func normalizeWord(text string) string {

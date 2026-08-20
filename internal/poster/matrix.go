@@ -41,6 +41,7 @@ type MatrixPoster struct {
 	commandHandler       func(context.Context, string) (string, error)
 	commandStreamHandler func(context.Context, string, func(string) error) error
 	dmHandler            func(context.Context, string, string) (string, error)
+	dmStreamHandler      func(context.Context, string, string, func(string) error) error
 	dmRoomHandler        func(string, string)
 	publicAdmins         []id.UserID
 	dmAdmins             map[id.UserID]struct{}
@@ -885,6 +886,12 @@ func (p *MatrixPoster) SetDMCommandHandler(handler func(context.Context, string,
 	p.dmHandler = handler
 }
 
+func (p *MatrixPoster) SetDMCommandStreamHandler(handler func(context.Context, string, string, func(string) error) error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dmStreamHandler = handler
+}
+
 func (p *MatrixPoster) handleRoomNameEvent(ctx context.Context, evt *event.Event) {
 	if evt == nil || evt.RoomID == "" {
 		return
@@ -988,6 +995,7 @@ func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event)
 	handler := p.commandHandler
 	streamHandler := p.commandStreamHandler
 	dmHandler := p.dmHandler
+	dmStreamHandler := p.dmStreamHandler
 	dmUser, isDM := p.dmUsers[evt.RoomID]
 	p.mu.Unlock()
 	if p.matchesManagementRoom(evt.RoomID) && handler != nil {
@@ -995,25 +1003,44 @@ func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event)
 			return
 		}
 		if streamHandler != nil {
+			go func() {
+				send := func(output string) error {
+					p.sendCommandReply(ctx, evt.RoomID, output, nil)
+					return nil
+				}
+				err := streamHandler(ctx, body, send)
+				if err != nil {
+					p.sendCommandReply(ctx, evt.RoomID, "", err)
+				}
+			}()
+			return
+		}
+		go func() {
+			output, err := handler(ctx, body)
+			p.sendCommandReply(ctx, evt.RoomID, output, err)
+		}()
+		return
+	}
+	if !isDM || (dmHandler == nil && dmStreamHandler == nil) {
+		return
+	}
+	if dmStreamHandler != nil {
+		go func() {
 			send := func(output string) error {
 				p.sendCommandReply(ctx, evt.RoomID, output, nil)
 				return nil
 			}
-			err := streamHandler(ctx, body, send)
+			err := dmStreamHandler(ctx, dmUser, body, send)
 			if err != nil {
 				p.sendCommandReply(ctx, evt.RoomID, "", err)
 			}
-			return
-		}
-		output, err := handler(ctx, body)
+		}()
+		return
+	}
+	go func() {
+		output, err := dmHandler(ctx, dmUser, body)
 		p.sendCommandReply(ctx, evt.RoomID, output, err)
-		return
-	}
-	if !isDM || dmHandler == nil {
-		return
-	}
-	output, err := dmHandler(ctx, dmUser, body)
-	p.sendCommandReply(ctx, evt.RoomID, output, err)
+	}()
 }
 
 func (p *MatrixPoster) handleEncryptedMessageEvent(ctx context.Context, evt *event.Event) {

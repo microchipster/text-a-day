@@ -68,6 +68,9 @@ func (h *Handler) HandleStream(ctx context.Context, input string, now time.Time,
 		if len(fields) != 2 {
 			return "usage: run <stream-id>", nil
 		}
+		if send != nil {
+			_ = send(fmt.Sprintf("⏳ Running stream %s...", fields[1]))
+		}
 		return h.cp.RunStream(ctx, fields[1], now)
 	case "repeat":
 		if len(fields) != 2 {
@@ -75,6 +78,9 @@ func (h *Handler) HandleStream(ctx context.Context, input string, now time.Time,
 		}
 		if fields[1] == "all" {
 			return h.all(ctx, now, "repeat", send)
+		}
+		if send != nil {
+			_ = send(fmt.Sprintf("⏳ Repeating stream %s...", fields[1]))
 		}
 		output, err := h.cp.RepeatStream(ctx, fields[1], now)
 		return h.withRoomLink(fields[1], output), err
@@ -84,6 +90,9 @@ func (h *Handler) HandleStream(ctx context.Context, input string, now time.Time,
 		}
 		if fields[1] == "all" {
 			return h.all(ctx, now, "next", send)
+		}
+		if send != nil {
+			_ = send(fmt.Sprintf("⏳ Advancing stream %s...", fields[1]))
 		}
 		output, err := h.cp.NextStream(ctx, fields[1], now)
 		return h.withRoomLink(fields[1], output), err
@@ -157,10 +166,37 @@ func (h *Handler) HandleStream(ctx context.Context, input string, now time.Time,
 }
 
 func (h *Handler) all(ctx context.Context, now time.Time, action string, send func(string) error) (string, error) {
-	results := make([]string, 0)
+	specs := make([]model.StreamSpec, 0)
 	for _, spec := range h.cp.Streams() {
-		if !spec.Deployed() || spec.Kind != model.StreamKindPublic {
-			continue
+		if spec.Deployed() && spec.Kind == model.StreamKindPublic {
+			specs = append(specs, spec)
+		}
+	}
+	if len(specs) == 0 {
+		return "no public streams configured", nil
+	}
+	if send != nil {
+		actionVerb := "Processing"
+		switch action {
+		case "next":
+			actionVerb = "Advancing"
+		case "repeat":
+			actionVerb = "Repeating"
+		}
+		_ = send(fmt.Sprintf("⏳ %s \"%s all\" across %d public stream(s)...", actionVerb, action, len(specs)))
+	}
+	results := make([]string, 0, len(specs))
+	failed := make([]string, 0, len(specs))
+	for i, spec := range specs {
+		if send != nil {
+			actionVerb := "processing"
+			switch action {
+			case "next":
+				actionVerb = "advancing"
+			case "repeat":
+				actionVerb = "repeating"
+			}
+			_ = send(fmt.Sprintf("⏳ [%d/%d] %s %s...", i+1, len(specs), actionVerb, spec.ID))
 		}
 		var (
 			output string
@@ -175,7 +211,11 @@ func (h *Handler) all(ctx context.Context, now time.Time, action string, send fu
 			return "", fmt.Errorf("unsupported all-stream action %q", action)
 		}
 		if err != nil {
-			return "", fmt.Errorf("%s %s: %w", action, spec.ID, err)
+			failed = append(failed, fmt.Sprintf("%s: %v", spec.ID, err))
+			if send != nil {
+				_ = send(fmt.Sprintf("❌ %s failed: %v", spec.ID, err))
+			}
+			continue
 		}
 		output = h.withRoomLink(spec.ID, output)
 		if send != nil {
@@ -186,8 +226,16 @@ func (h *Handler) all(ctx context.Context, now time.Time, action string, send fu
 			results = append(results, output)
 		}
 	}
-	if len(results) == 0 && send == nil {
-		return "no public streams configured", nil
+	if send != nil {
+		if len(failed) > 0 {
+			_ = send(fmt.Sprintf("⚠️ Finished \"%s all\" with %d failure(s)", action, len(failed)))
+			return "", fmt.Errorf("%d of %d stream(s) failed: %s", len(failed), len(specs), strings.Join(failed, "; "))
+		}
+		_ = send(fmt.Sprintf("✅ Finished \"%s all\"", action))
+		return "", nil
+	}
+	if len(failed) > 0 {
+		return strings.Join(results, "\n\n"), fmt.Errorf("%d of %d stream(s) failed: %s", len(failed), len(specs), strings.Join(failed, "; "))
 	}
 	return strings.Join(results, "\n\n"), nil
 }
