@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -1056,7 +1057,7 @@ func TestRunStreamUsesDictionaryWordsAfterSeedCorpus(t *testing.T) {
 		seen[post.ItemID] = struct{}{}
 	}
 	expectedItemIDs := map[string]struct{}{
-		"1":                   {},
+		"1":                    {},
 		"dictionary:ephemeral": {},
 		"dictionary:luminous":  {},
 		"dictionary:wistful":   {},
@@ -1065,6 +1066,56 @@ func TestRunStreamUsesDictionaryWordsAfterSeedCorpus(t *testing.T) {
 		if _, ok := expectedItemIDs[post.ItemID]; !ok {
 			t.Fatalf("unexpected item ID posted: %q", post.ItemID)
 		}
+	}
+}
+
+func TestCorpusSourceLoadsBeyondOldMaxCandidatesLimit(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "textaday.json")
+	dir := t.TempDir()
+	corpusPath := filepath.Join(dir, "words.csv")
+	var builder strings.Builder
+	for i := 0; i < 200; i++ {
+		first := string(rune('a' + (i % 26)))
+		second := string(rune('a' + ((i / 26) % 26)))
+		third := string(rune('a' + ((i / (26 * 26)) % 26)))
+		word := first + second + third + "word"
+		builder.WriteString(fmt.Sprintf("%d,%s,meaning of %s,example sentence\n", i+1, word, word))
+	}
+	if err := os.WriteFile(corpusPath, []byte(builder.String()), 0o644); err != nil {
+		t.Fatalf("write corpus: %v", err)
+	}
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Streams = []model.StreamSpec{{
+		ID:       "word-of-the-day",
+		Name:     "Word of the Day",
+		Kind:     model.StreamKindPublic,
+		Room:     model.RoomSpec{Name: "Word of the Day"},
+		Schedule: model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
+		Source:   model.SourceSpec{Kind: "vocab_csv", Path: corpusPath},
+		Selection: model.SelectionSpec{
+			FreshFirst:      true,
+			RepeatDelayDays: 3650,
+			MaxCandidates:   128,
+		},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	source, err := service.sourceFor(service.ConfiguredStreams()[0])
+	if err != nil {
+		t.Fatalf("source for: %v", err)
+	}
+	candidates, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatalf("candidates: %v", err)
+	}
+	if len(candidates) != 200 {
+		t.Fatalf("expected all 200 candidates to be loaded without arbitrary 128 truncation, got %d", len(candidates))
 	}
 }
 

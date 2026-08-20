@@ -580,16 +580,16 @@ func isNumericOrInvalidWord(text string) bool {
 	if text == "" {
 		return true
 	}
-	hasLetter := false
+	letterCount := 0
 	for _, r := range text {
 		if unicode.IsDigit(r) {
 			return true
 		}
 		if unicode.IsLetter(r) {
-			hasLetter = true
+			letterCount++
 		}
 	}
-	return !hasLetter
+	return letterCount < 2
 }
 
 func normalizeWord(text string) string {
