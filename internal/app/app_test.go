@@ -1119,6 +1119,69 @@ func TestCorpusSourceLoadsBeyondOldMaxCandidatesLimit(t *testing.T) {
 	}
 }
 
+func TestNextStreamWordOfTheDayNeverPicksNumericOrRomanWords(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "textaday.json")
+	dir := t.TempDir()
+	corpusPath := filepath.Join(dir, "words.csv")
+	dictionaryPath := filepath.Join(dir, "dictionary.json")
+	if err := os.WriteFile(corpusPath, []byte("1,140th,ordinal,The 140th item.\n2,1st,first,The first item.\n3,11-plus,exam,The 11-plus examination.\n4,2 chronicles,book,Genealogies.\n5,lucid,clear,A lucid mind.\n"), 0o644); err != nil {
+		t.Fatalf("write corpus: %v", err)
+	}
+	if err := os.WriteFile(dictionaryPath, []byte(`{
+  "0":{"definition":"zero"},
+  "1":{"definition":"one"},
+  "105":{"definition":"one hundred five"},
+  "II Chronicles":{"definition":"second book of chronicles"},
+  "IV":{"definition":"four"},
+  "resplendent":{"definition":"attractive and impressive through being richly colorful"}
+}`), 0o644); err != nil {
+		t.Fatalf("write dictionary: %v", err)
+	}
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Streams = []model.StreamSpec{{
+		ID:       "word-of-the-day",
+		Name:     "Word of the Day",
+		Kind:     model.StreamKindPublic,
+		Room:     model.RoomSpec{Name: "Word of the Day"},
+		Schedule: model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
+		Source:   model.SourceSpec{Kind: "vocab_csv", Path: corpusPath, DictionaryPath: dictionaryPath},
+		Selection: model.SelectionSpec{
+			FreshFirst:      true,
+			RepeatDelayDays: 3650,
+			MaxCandidates:   128,
+		},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	now := time.Date(2026, 8, 20, 9, 30, 0, 0, time.UTC)
+	for i := 0; i < 2; i++ {
+		_, err := service.NextStream(context.Background(), "word-of-the-day", now.Add(time.Duration(i)*time.Minute))
+		if err != nil {
+			t.Fatalf("next stream %d: %v", i+1, err)
+		}
+	}
+	memory, ok := service.poster.(*poster.MemoryPoster)
+	if !ok {
+		t.Fatalf("expected memory poster, got %T", service.poster)
+	}
+	if len(memory.Posts) != 2 {
+		t.Fatalf("expected 2 posts, got %d", len(memory.Posts))
+	}
+	for _, post := range memory.Posts {
+		for _, bad := range []string{"140th", "1st", "11-plus", "2 chronicles", "II Chronicles", " 1 ", "105", " 0 "} {
+			if strings.Contains(post.Title, bad) || strings.Contains(post.ItemID, bad) {
+				t.Fatalf("unexpected numeric/roman word selected: post title=%q itemId=%q", post.Title, post.ItemID)
+			}
+		}
+	}
+}
+
 func TestFormatDMCommandSetsPrivateWordHistogram(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	dir := t.TempDir()
