@@ -1124,7 +1124,7 @@ func TestNextStreamWordOfTheDayNeverPicksNumericOrRomanWords(t *testing.T) {
 	dir := t.TempDir()
 	corpusPath := filepath.Join(dir, "words.csv")
 	dictionaryPath := filepath.Join(dir, "dictionary.json")
-	if err := os.WriteFile(corpusPath, []byte("1,140th,ordinal,The 140th item.\n2,1st,first,The first item.\n3,11-plus,exam,The 11-plus examination.\n4,2 chronicles,book,Genealogies.\n5,lucid,clear,A lucid mind.\n"), 0o644); err != nil {
+	if err := os.WriteFile(corpusPath, []byte("1,140th,ordinal,The 140th item.\n2,1st,first,The first item.\n3,11-plus,exam,The 11-plus examination.\n4,2 chronicles,book,Genealogies.\n5,hundred-and-sixty-fifth,ordinal,The one hundred sixty fifth item.\n6,ox,plural,The oxen.\n7,to,preposition,To be.\n8,lucid,clear,A lucid mind.\n"), 0o644); err != nil {
 		t.Fatalf("write corpus: %v", err)
 	}
 	if err := os.WriteFile(dictionaryPath, []byte(`{
@@ -1133,6 +1133,7 @@ func TestNextStreamWordOfTheDayNeverPicksNumericOrRomanWords(t *testing.T) {
   "105":{"definition":"one hundred five"},
   "II Chronicles":{"definition":"second book of chronicles"},
   "IV":{"definition":"four"},
+  "hundred-and-sixty-fifth":{"definition":"the ordinal number of one hundred sixty five in counting order"},
   "resplendent":{"definition":"attractive and impressive through being richly colorful"}
 }`), 0o644); err != nil {
 		t.Fatalf("write dictionary: %v", err)
@@ -1174,7 +1175,7 @@ func TestNextStreamWordOfTheDayNeverPicksNumericOrRomanWords(t *testing.T) {
 		t.Fatalf("expected 2 posts, got %d", len(memory.Posts))
 	}
 	for _, post := range memory.Posts {
-		for _, bad := range []string{"140th", "1st", "11-plus", "2 chronicles", "II Chronicles", " 1 ", "105", " 0 "} {
+		for _, bad := range []string{"140th", "1st", "11-plus", "2 chronicles", "II Chronicles", " 1 ", "105", " 0 ", "hundred-and-sixty-fifth", " ox ", " to "} {
 			if strings.Contains(post.Title, bad) || strings.Contains(post.ItemID, bad) {
 				t.Fatalf("unexpected numeric/roman word selected: post title=%q itemId=%q", post.Title, post.ItemID)
 			}

@@ -138,6 +138,17 @@ func dictionaryCandidate(sourceID, word string, entry wordEnrichment) model.Cand
 	}
 }
 
+func cleanWordList(values []string) []string {
+	kept := make([]string, 0, len(values))
+	for _, value := range values {
+		v := strings.TrimSpace(value)
+		if v != "" && !isNumericOrInvalidWord(v) {
+			kept = append(kept, v)
+		}
+	}
+	return kept
+}
+
 func applyWordEnrichment(candidate *model.Candidate, dictionary map[string]wordEnrichment, rhymes map[string][]string) {
 	word := normalizeWord(candidate.Title)
 	entry, ok := dictionary[word]
@@ -152,10 +163,16 @@ func applyWordEnrichment(candidate *model.Candidate, dictionary map[string]wordE
 			candidate.Metadata["etymology"] = entry.Etymology
 		}
 		if len(entry.Synonyms) > 0 {
-			candidate.Metadata["synonyms"] = strings.Join(entry.Synonyms, ", ")
+			synonyms := cleanWordList(entry.Synonyms)
+			if len(synonyms) > 0 {
+				candidate.Metadata["synonyms"] = strings.Join(synonyms, ", ")
+			}
 		}
 		if len(entry.Antonyms) > 0 {
-			candidate.Metadata["antonyms"] = strings.Join(entry.Antonyms, ", ")
+			antonyms := cleanWordList(entry.Antonyms)
+			if len(antonyms) > 0 {
+				candidate.Metadata["antonyms"] = strings.Join(antonyms, ", ")
+			}
 		}
 		if len(entry.Translations) > 0 {
 			candidate.Metadata["translations"] = strings.Join(entry.Translations, ", ")
@@ -585,6 +602,23 @@ var romanNumeralTokens = map[string]struct{}{
 	"xi": {}, "xii": {}, "xiii": {}, "xiv": {}, "xv": {}, "xvi": {}, "xvii": {}, "xviii": {}, "xix": {}, "xx": {},
 }
 
+const minimumWordLetters = 3
+
+var numeralTokens = map[string]struct{}{
+	"zero": {}, "one": {}, "two": {}, "three": {}, "four": {}, "five": {}, "six": {}, "seven": {},
+	"eight": {}, "nine": {}, "ten": {}, "eleven": {}, "twelve": {}, "thirteen": {}, "fourteen": {},
+	"fifteen": {}, "sixteen": {}, "seventeen": {}, "eighteen": {}, "nineteen": {},
+	"twenty": {}, "thirty": {}, "forty": {}, "fifty": {}, "sixty": {}, "seventy": {}, "eighty": {},
+	"ninety": {}, "hundred": {}, "hundreds": {}, "thousand": {}, "thousands": {}, "million": {}, "millions": {},
+	"billion": {}, "billions": {}, "trillion": {}, "trillions": {}, "quadrillion": {}, "quadrillions": {},
+	"first": {}, "second": {}, "third": {}, "fourth": {}, "fifth": {}, "sixth": {}, "seventh": {},
+	"eighth": {}, "ninth": {}, "tenth": {}, "eleventh": {}, "twelfth": {}, "thirteenth": {},
+	"fourteenth": {}, "fifteenth": {}, "sixteenth": {}, "seventeenth": {}, "eighteenth": {}, "nineteenth": {},
+	"twentieth": {}, "thirtieth": {}, "fortieth": {}, "fiftieth": {}, "sixtieth": {}, "seventieth": {},
+	"eightieth": {}, "ninetieth": {}, "hundredth": {}, "thousandth": {}, "millionth": {}, "billionth": {},
+	"and": {}, "a": {}, "an": {},
+}
+
 func isNumericOrInvalidWord(text string) bool {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -592,14 +626,14 @@ func isNumericOrInvalidWord(text string) bool {
 	}
 	letterCount := 0
 	for _, r := range text {
-		if unicode.IsDigit(r) {
+		if unicode.IsNumber(r) {
 			return true
 		}
 		if unicode.IsLetter(r) {
 			letterCount++
 		}
 	}
-	if letterCount < 2 {
+	if letterCount < minimumWordLetters {
 		return true
 	}
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
@@ -611,8 +645,20 @@ func isNumericOrInvalidWord(text string) bool {
 				return true
 			}
 		}
+		if allNumberWords(words) {
+			return true
+		}
 	}
 	return false
+}
+
+func allNumberWords(words []string) bool {
+	for _, token := range words {
+		if _, ok := numeralTokens[token]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeWord(text string) string {
