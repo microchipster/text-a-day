@@ -104,6 +104,34 @@ func TestCorpusSourceUsesWordHistogramForBias(t *testing.T) {
 	}
 }
 
+func TestVocabularyWeightBiasForMultiWordSubwords(t *testing.T) {
+	histogram := map[string]float64{"plan": 2, "punch": 80, "common": 100}
+	plain := map[string]float64{}
+	bias := 2.0
+
+	makeCandidate := func(title string) model.Candidate {
+		return model.Candidate{Title: title, Weight: 1, Metadata: map[string]string{"word": title}}
+	}
+
+	single := vocabularyWeight(makeCandidate("monarch"), histogram, bias)
+	singlePlain := vocabularyWeight(makeCandidate("monarch"), plain, bias)
+	if single != singlePlain {
+		t.Fatalf("single-word candidate should use only its own histogram count: %v vs %v", single, singlePlain)
+	}
+
+	common := vocabularyWeight(makeCandidate("planter's punch"), histogram, bias)
+	commonPlain := vocabularyWeight(makeCandidate("planter's punch"), plain, bias)
+	if common >= commonPlain {
+		t.Fatalf("multi-word candidate with common subwords should be downweighted: %v vs %v", common, commonPlain)
+	}
+
+	rare := vocabularyWeight(makeCandidate("xylopic quirk"), histogram, bias)
+	rarePlain := vocabularyWeight(makeCandidate("xylopic quirk"), plain, bias)
+	if rare != rarePlain {
+		t.Fatalf("multi-word candidate with rare subwords should be unweighted: %v vs %v", rare, rarePlain)
+	}
+}
+
 func TestCorpusSourceAddsDictionaryAndRhymeEnrichment(t *testing.T) {
 	dir := t.TempDir()
 	corpus := filepath.Join(dir, "vocab.csv")

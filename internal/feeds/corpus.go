@@ -429,7 +429,7 @@ func addRhymeGroupWords(group map[string][]string, word string, signatures ...st
 }
 
 func vocabularyWeight(candidate model.Candidate, histogram map[string]float64, bias float64) float64 {
-	count := histogram[normalizeWord(candidate.Title)]
+	count := histogramCount(candidate.Title, histogram)
 	if count < 0 {
 		count = 0
 	}
@@ -441,6 +441,31 @@ func vocabularyWeight(candidate model.Candidate, histogram map[string]float64, b
 		return 0.05
 	}
 	return weight
+}
+
+func histogramCount(title string, histogram map[string]float64) float64 {
+	normalized := normalizeWord(title)
+	if normalized == "" {
+		return 0
+	}
+	if count := histogram[normalized]; count > 0 {
+		return count
+	}
+	if !strings.Contains(normalized, " ") && !strings.Contains(normalized, "\t") {
+		return 0
+	}
+	total := 0.0
+	for _, word := range strings.FieldsFunc(normalized, func(r rune) bool {
+		return !unicode.IsLetter(r)
+	}) {
+		if len(word) < 2 {
+			continue
+		}
+		if count := histogram[word]; count > 0 {
+			total += count
+		}
+	}
+	return total
 }
 
 func wordUtilityWeight(candidate model.Candidate) float64 {
