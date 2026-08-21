@@ -444,7 +444,11 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 		state := s.store.StreamState(streamID)
 		if day := state.Progress["day_key"]; day != "" {
 			if parsed, err := time.Parse("2006-01-02", day); err == nil {
-				now = parsed.AddDate(0, 0, 1)
+				next := parsed.AddDate(0, 0, 1)
+				if s.localDay(next) > s.localDay(now) {
+					return "", fmt.Errorf("%s has no newer text yet: the latest day %s is already posted and the source publishes one entry per day; try again after %s", spec.ID, s.localDay(now), s.localDay(next))
+				}
+				now = next
 			}
 		}
 	}
@@ -1433,8 +1437,8 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 	}
 	raw := rawCandidate(spec, result.Candidate)
 	rendered := renderCandidate(spec, raw, now)
-	messages := rendered.Messages
-	if err := s.poster.PostMessages(ctx, roomID, messages); err != nil {
+	post := rendered.AsPost(spec.ID, roomID)
+	if err := s.poster.Post(ctx, post); err != nil {
 		return "", err
 	}
 	state := s.store.StreamState(spec.ID)

@@ -62,6 +62,7 @@ Tasks are ordered by a weighted mix of implementation ease and user impact.
 - [x] quote of the day should be checked with an LLM to decide whether it is actually a good quote, and if not skip it and mark it as never-show
 - [ ] concept of the day should come with a little puzzle to solve
 - [ ] ability to learn from user emojis, read receipts, and comments
+- [ ] serve text a day ourselves from project gutenberg plus LLM segmentation and composition and/or serve our historical archive. train on historical
 
 ## Removed from scope
 

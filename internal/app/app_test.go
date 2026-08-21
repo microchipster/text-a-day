@@ -78,6 +78,64 @@ func TestPreviewStream(t *testing.T) {
 	}
 }
 
+func TestRunPostsSingleCombinedMessageAndRejectsNoNewerText(t *testing.T) {
+	configPath := t.TempDir() + "/textaday.json"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/chat/completions" {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"A useful summary."}}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`<html><body><output><id>text-a-day-001</id><title>Why the river matters</title><resume>The river is a recurring image, and the essay uses it to anchor memory.</resume><header>A small essay about attention and place.</header><content>Rivers keep moving even when we do not. The piece argues that attention is a form of stewardship. The essay closes on the idea that care is a kind of attention.</content></output></body></html>`))
+	}))
+	defer server.Close()
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TextADayAIAPIKey = "test-key"
+	cfg.TextADayAIModel = "test-model"
+	cfg.TextADayAIURL = server.URL + "/api/v1"
+	cfg.Streams = []model.StreamSpec{{
+		ID:   "text-a-day",
+		Name: "Text A Day",
+		Kind: model.StreamKindPublic,
+		Room: model.RoomSpec{Name: "Text A Day"},
+		Schedule: model.ScheduleSpec{
+			DailyAt:  "09:00",
+			Timezone: "UTC",
+		},
+		Source: model.SourceSpec{Kind: "text_a_day", URL: server.URL},
+		Selection: model.SelectionSpec{
+			FreshFirst:    true,
+			MaxCandidates: 128,
+		},
+	}}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	now := time.Date(2026, 8, 12, 9, 0, 0, 0, time.UTC)
+	if _, err := service.NextStream(context.Background(), "text-a-day", now); err != nil {
+		t.Fatalf("next text-a-day: %v", err)
+	}
+	memory, ok := service.poster.(*poster.MemoryPoster)
+	if !ok {
+		t.Fatalf("expected memory poster, got %T", service.poster)
+	}
+	if len(memory.Posts) != 1 {
+		t.Fatalf("expected a single combined post, got %d posts", len(memory.Posts))
+	}
+	post := memory.Posts[0]
+	if len(post.Messages) < 2 {
+		t.Fatalf("expected post to carry all rendered sections, got %#v", post.Messages)
+	}
+	_, err = service.NextStream(context.Background(), "text-a-day", now.Add(time.Hour))
+	if err == nil || strings.Contains(err.Error(), "no newer text") == false {
+		t.Fatalf("expected no-newer-text error after the day was already posted, got: %v", err)
+	}
+}
+
 func TestRunOncePostsWordOnlyOncePerDay(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "textaday.json")
 	wordPath := filepath.Join(t.TempDir(), "words.csv")
