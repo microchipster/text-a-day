@@ -40,7 +40,7 @@ func TestCorpusSourceSkipsKnownVocabWords(t *testing.T) {
 }
 
 func TestIsNumericOrInvalidWordRejectsNumberWordsAndShortWords(t *testing.T) {
-	for _, word := range []string{"140th", "1st", "3-d", "100", "11-plus", "2 chronicles", "II Chronicles", "𝟭𝟲𝟱𝘁𝗵", "hundred-and-sixty-fifth", "one thousand", "thirty-five", "twenty", "ox", "go", "to", "in", "a", "i"} {
+	for _, word := range []string{"140th", "1st", "3-d", "100", "11-plus", "2 chronicles", "II Chronicles", "𝟭𝟲𝟱𝘁𝗵", "1940s", "1940's", "1950s", "hundred-and-sixty-fifth", "one thousand", "thirty-five", "twenty", "ox", "go", "to", "in", "a", "i"} {
 		if !isNumericOrInvalidWord(word) {
 			t.Fatalf("expected %q to be rejected", word)
 		}
