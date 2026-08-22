@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1390,4 +1391,180 @@ func TestServiceHealthCheck(t *testing.T) {
 			t.Fatalf("missing failure log: %s", logs.String())
 		}
 	})
+}
+
+func TestDecodeWordBoostExtractsPronunciationAndRhymes(t *testing.T) {
+	for _, raw := range []string{
+		`{"sentence":"A dry wind called the foehn swept the valley.","pronunciation":"/feɪn/","rhymes":["drain","gain","lane","main","rain","vein"]}`,
+		`{"sentence":"A dry wind called the foehn swept the valley.","pronunciation":"feɪn","rhymes":"drain, gain, lane, main, rain, vein"}`,
+	} {
+		result, err := decodeWordBoost(raw)
+		if err != nil {
+			t.Fatalf("decodeWordBoost(%q): %v", raw, err)
+		}
+		if got := result.Sentence; !strings.Contains(got, "foehn") {
+			t.Fatalf("unexpected sentence %q", got)
+		}
+		if got := result.Pronunciation; got != "/feɪn/" {
+			t.Fatalf("unexpected pronunciation %q", got)
+		}
+		joined := strings.Join(result.Rhymes, ", ")
+		for _, want := range []string{"drain", "rain", "vein"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("rhymes missing %q: %q", want, joined)
+			}
+		}
+		if strings.Contains(joined, "enz") {
+			t.Fatalf("unexpected rhyme content: %q", joined)
+		}
+	}
+}
+
+func TestDecodeWordBoostDropsJunkRhymesAndPronunciation(t *testing.T) {
+	result, err := decodeWordBoost(`{"sentence":"The foehn arrives without a warning.","pronunciation":"not a pronunciation at all 100","rhymes":["drain","7th","i","xx1","rain","1st","stay","prey","they","grey"]}`)
+	if err != nil {
+		t.Fatalf("decodeWordBoost: %v", err)
+	}
+	if result.Pronunciation != "" {
+		t.Fatalf("nonsense pronunciation kept: %q", result.Pronunciation)
+	}
+	for _, word := range []string{"7th", "i", "xx1", "1st"} {
+		if slices.Contains(result.Rhymes, word) {
+			t.Fatalf("junk rhyme kept: %q in %v", word, result.Rhymes)
+		}
+	}
+	if len(result.Rhymes) > 8 {
+		t.Fatalf("rhymes exceeded cap: %q", result.Rhymes)
+	}
+}
+
+func TestBoostWordCandidateFillsPronunciationAndRhymesGaps(t *testing.T) {
+	var received atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received.Store(true)
+		if r.URL.Path != "/api/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"sentence":"The warm foehn chased the snow away.","pronunciation":"/feɪn/","rhymes":["drain","rain","7th","main","1st","vein"]}`}}},
+		})
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TextADayAIAPIKey = "boost-key"
+	cfg.TextADayAIModel = "boost-model"
+	cfg.TextADayAIURL = server.URL + "/api/v1"
+	var logs bytes.Buffer
+	service := &Service{
+		config:           cfg,
+		logger:           log.New(&logs, "", 0),
+		quoteJudgeClient: server.Client(),
+	}
+	choice := model.Candidate{
+		Title:    "foehn",
+		Body:     "a warm dry wind",
+		Metadata: map[string]string{"meaning": "a warm dry wind"},
+	}
+	boosted, changed, err := service.boostWordCandidate(context.Background(), model.StreamSpec{Source: model.SourceSpec{Kind: "vocab_csv"}}, choice)
+	if err != nil {
+		t.Fatalf("boostWordCandidate: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected the word candidate to be boosted")
+	}
+	if !received.Load() {
+		t.Fatal("expected AI request to be made")
+	}
+	if got := boosted.Metadata["pronunciation"]; got != "/feɪn/" {
+		t.Fatalf("pronunciation was not filled from AI: %q", got)
+	}
+	rhymes := boosted.Metadata["rhymes"]
+	for _, want := range []string{"drain", "rain", "vein", "main"} {
+		if !strings.Contains(rhymes, want) {
+			t.Fatalf("rhymes missing %q: %q", want, rhymes)
+		}
+	}
+	for _, unwanted := range []string{"7th", "1st"} {
+		if strings.Contains(rhymes, unwanted) {
+			t.Fatalf("junk rhyme kept: %q in %q", unwanted, rhymes)
+		}
+	}
+}
+
+func TestBoostWordCandidatePreservesExistingPronunciationAndRhymes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"sentence":"The breeze carried the whole day.","pronunciation":"/weɪk/","rhymes":["snake","lake"]}`}}},
+		})
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TextADayAIAPIKey = "boost-key"
+	cfg.TextADayAIModel = "boost-model"
+	cfg.TextADayAIURL = server.URL + "/api/v1"
+	var logs bytes.Buffer
+	service := &Service{
+		config:           cfg,
+		logger:           log.New(&logs, "", 0),
+		quoteJudgeClient: server.Client(),
+	}
+	choice := model.Candidate{
+		Title: "ameliorate",
+		Body:  "to make something better",
+		Metadata: map[string]string{
+			"meaning":       "to make something better",
+			"pronunciation": "IY1 L IY0 E R EY2 T",
+			"rhymes":        "celebrate, relate",
+		},
+	}
+	boosted, changed, err := service.boostWordCandidate(context.Background(), model.StreamSpec{Source: model.SourceSpec{Kind: "vocab_csv"}}, choice)
+	if err != nil {
+		t.Fatalf("boostWordCandidate: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected the word candidate to be boosted")
+	}
+	if got := boosted.Metadata["pronunciation"]; got != "IY1 L IY0 E R EY2 T" {
+		t.Fatalf("existing dictionary pronunciation was overwritten: %q", got)
+	}
+	if got := boosted.Metadata["rhymes"]; got != "celebrate, relate" {
+		t.Fatalf("existing rhymes were overwritten: %q", got)
+	}
+}
+
+func TestFormatWordBodyRendersAiPronunciationAndRhymes(t *testing.T) {
+	body := formatWordBody(model.Candidate{
+		Title: "foehn",
+		Body:  "a warm dry wind",
+		Metadata: map[string]string{
+			"meaning":       "a warm dry wind blows",
+			"pronunciation": "/feɪn/",
+			"rhymes":        "drain, lane, rain, train, vein",
+		},
+	})
+	for _, want := range []string{"🔊 /feɪn/", "🎵 drain, lane, rain, train, vein"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("word body missing %q:\n%s", want, body)
+		}
+	}
+}
+
+func TestFormatPronunciationOmitsNonCmuCompactNoise(t *testing.T) {
+	for _, raw := range []string{"IYLYEREYT", "AWNIHNG", "AHNDERMAYNIHNG"} {
+		if got := formatPronunciation(raw); got != "" {
+			t.Fatalf("formatPronunciation(%q) = %q, want empty for compact encoding", raw, got)
+		}
+	}
+	if got := formatPronunciation("IY1 L IY0 E R EY2 T"); got != "/ˈiːliːərˌeɪt/" {
+		t.Fatalf("spaced ARPABET no longer parses: %q", got)
+	}
 }

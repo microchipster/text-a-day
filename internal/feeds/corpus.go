@@ -686,6 +686,11 @@ func allNumberWords(words []string) bool {
 	return true
 }
 
+// ValidWordToken reports whether a token is a plain real word suitable for user-facing lists like rhymes.
+func ValidWordToken(text string) bool {
+	return !isNumericOrInvalidWord(text)
+}
+
 func normalizeWord(text string) string {
 	text = strings.ToLower(strings.TrimSpace(text))
 	text = strings.Trim(text, ",.;:!?\"'()[]{}")

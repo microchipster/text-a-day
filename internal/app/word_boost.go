@@ -8,7 +8,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
+	"textaday/internal/feeds"
 	"textaday/internal/model"
 )
 
@@ -80,14 +82,25 @@ func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec,
 	}
 	boosted := applyWordSentenceBoost(candidate, result.Sentence)
 	boosted.Metadata = cloneMetadata(boosted.Metadata)
+	if strings.TrimSpace(boosted.Metadata["pronunciation"]) == "" {
+		if pronunciation := normalizeBoostedPronunciation(result.Pronunciation); pronunciation != "" {
+			boosted.Metadata["pronunciation"] = pronunciation
+		}
+	}
+	if strings.TrimSpace(boosted.Metadata["rhymes"]) == "" {
+		if rhymes := compactWordList(strings.Join(vetRhymeList(result.Rhymes), ", "), 8, 180); rhymes != "" {
+			boosted.Metadata["rhymes"] = rhymes
+		}
+	}
 	return boosted, true, nil
 }
 
 type wordBoostResult struct {
-	Sentence string   `json:"sentence"`
-	Synonyms []string `json:"synonyms"`
-	Antonyms []string `json:"antonyms"`
-	Rhymes   []string `json:"rhymes"`
+	Sentence      string   `json:"sentence"`
+	Synonyms      []string `json:"synonyms"`
+	Antonyms      []string `json:"antonyms"`
+	Rhymes        []string `json:"rhymes"`
+	Pronunciation string   `json:"pronunciation"`
 }
 
 func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, modelName, prompt string) (wordBoostResult, error) {
@@ -118,7 +131,7 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 		TopP:        1,
 		MaxTokens:   512,
 		Messages: []chatMessage{
-			{Role: "system", Content: "You improve vocabulary example sentences. Return JSON only: {\"sentence\":\"...\"}. Keep the sentence faithful, vivid, and natural. If unsure, lightly polish the existing sentence rather than changing the meaning."},
+			{Role: "system", Content: "You improve vocabulary example sentences and missing word metadata. Return JSON only. The response always contains a \"sentence\" (one polished example sentence). If the prompt provides a pronunciation or rhymes, copy them into the JSON unchanged; if either is absent from the prompt, add it: \"pronunciation\" as standard IPA in slashes (e.g. \"/feɪn/\"), and \"rhymes\" as 4-8 real, plain, common rhyming words. Keep the sentence faithful, vivid, and natural. If unsure, lightly polish the existing sentence rather than changing the meaning."},
 			{Role: "user", Content: prompt},
 		},
 	}
@@ -186,7 +199,7 @@ func decodeWordBoost(raw string) (wordBoostResult, error) {
 	}
 	var result wordBoostResult
 	if err := json.Unmarshal([]byte(jsonText), &result); err == nil && strings.TrimSpace(result.Sentence) != "" {
-		result.Sentence = normalizeWordSentence(result.Sentence)
+		polishWordBoostResult(&result)
 		return result, nil
 	}
 	var payload map[string]any
@@ -196,10 +209,14 @@ func decodeWordBoost(raw string) (wordBoostResult, error) {
 			Antonyms: wordListValue(payload["antonyms"]),
 			Rhymes:   wordListValue(payload["rhymes"]),
 		}
+		if pronunciation, present := payload["pronunciation"]; present {
+			result.Pronunciation = strings.TrimSpace(fmt.Sprint(pronunciation))
+		}
 		for _, key := range []string{"sentence", "example", "text", "content", "output"} {
 			if value, ok := payload[key]; ok {
 				if sentence := strings.TrimSpace(fmt.Sprint(value)); sentence != "" {
 					result.Sentence = normalizeWordSentence(sentence)
+					polishWordBoostResult(&result)
 					return result, nil
 				}
 			}
@@ -222,6 +239,69 @@ func decodeWordBoost(raw string) (wordBoostResult, error) {
 		return wordBoostResult{}, fmt.Errorf("AI response was not a plausible sentence (%d bytes)", len(raw))
 	}
 	return wordBoostResult{Sentence: normalizeWordSentence(raw)}, nil
+}
+
+func polishWordBoostResult(result *wordBoostResult) {
+	result.Sentence = normalizeWordSentence(result.Sentence)
+	result.Pronunciation = normalizeBoostedPronunciation(result.Pronunciation)
+	result.Rhymes = vetRhymeList(result.Rhymes)
+}
+
+func normalizeBoostedPronunciation(raw string) string {
+	raw = strings.TrimSpace(strings.Trim(raw, "\"'`“”"))
+	if raw == "" || len(raw) > 80 {
+		return ""
+	}
+	inner := strings.TrimSpace(strings.Trim(raw, "/[]"))
+	if !plausiblePhonetic(inner) {
+		return ""
+	}
+	return "/" + inner + "/"
+}
+
+func plausiblePhonetic(inner string) bool {
+	inner = strings.TrimSpace(inner)
+	if inner == "" || len(inner) > 60 {
+		return false
+	}
+	if strings.Count(inner, " ") > 2 {
+		return false
+	}
+	var hasLetter bool
+	for _, r := range inner {
+		if unicode.IsNumber(r) || unicode.IsDigit(r) {
+			return false
+		}
+		switch r {
+		case '!', '?', ';', ':', ',', '"', '\'', '`', '<', '>', '=', '+', '*', '&', '%', '$', '#', '@', '(', ')', '{', '}':
+			return false
+		}
+		if unicode.IsLetter(r) {
+			hasLetter = true
+		}
+	}
+	return hasLetter
+}
+
+func vetRhymeList(values []string) []string {
+	kept := make([]string, 0, minInt(8, len(values)))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || !feeds.ValidWordToken(value) {
+			continue
+		}
+		lower := strings.ToLower(value)
+		if _, ok := seen[lower]; ok {
+			continue
+		}
+		seen[lower] = struct{}{}
+		if len(kept) >= 8 {
+			break
+		}
+		kept = append(kept, lower)
+	}
+	return kept
 }
 
 func plausibleWordSentence(raw string) bool {
@@ -467,7 +547,7 @@ func formatPronunciation(raw string) string {
 		base := strings.TrimRight(token, "012")
 		phoneme, ok := phonemes[base]
 		if !ok {
-			return raw
+			return ""
 		}
 		switch strings.TrimPrefix(token, base) {
 		case "1":
@@ -478,7 +558,7 @@ func formatPronunciation(raw string) string {
 		result.WriteString(phoneme)
 	}
 	if result.Len() == 0 {
-		return raw
+		return ""
 	}
 	return "/" + result.String() + "/"
 }
@@ -556,7 +636,8 @@ func wordBoostPrompt(spec model.StreamSpec, candidate model.Candidate) string {
 	var builder strings.Builder
 	builder.WriteString("Write one vivid example sentence for this vocabulary word.\n")
 	builder.WriteString("Use creative license, but stay faithful to the meaning. Make it memorable, stylish, and natural.\n")
-	builder.WriteString("Return JSON only as {\"sentence\":\"...\"}. Do not add bullets, commentary, or more than one example sentence.\n\n")
+	builder.WriteString("Return JSON only as {\"sentence\":\"...\",\"pronunciation\":\"/.../\",\"rhymes\":[\"...\"]}. Give the example sentence in \"sentence\".\n")
+	builder.WriteString("Provide \"pronunciation\" and \"rhymes\" only when the cited clues omit them. Put the pronunciation in standard IPA between slashes, e.g. \"/feɪn/\". Give 4-8 true, real, plain, common rhyming words. Do not add bullets, commentary, or more than one example sentence.\n\n")
 	fmt.Fprintf(&builder, "stream: %s\n", spec.ID)
 	fmt.Fprintf(&builder, "word: %s\n", strings.TrimSpace(candidate.Title))
 	if meaning := strings.TrimSpace(candidate.Metadata["meaning"]); meaning != "" {
