@@ -289,6 +289,109 @@ func TestWordNetSQLiteDatabaseMatchesPoetAssistantEntries(t *testing.T) {
 	}
 }
 
+func TestProperNounAndBiographicalFiltering(t *testing.T) {
+	for _, proper := range []string{
+		"German sociologist and pioneer of the analytic method in sociology (1864-1920)",
+		"United States abstract painter (born in Russia) (1881-1961)",
+		"a city in western Germany near the Dutch and Belgian borders; formerly it was Charlemagne's northern capital",
+		"Finnish architect and designer of furniture (1898-1976)",
+		"the capital of France on the Seine river",
+		"a river in northern England",
+		"an island in the Aegean Sea",
+		"English poet (1865-1939)",
+		"President of the United States",
+		"(Greek mythology) the goddess of wisdom",
+	} {
+		if !isProperNounOrBiographicalDefinition(proper) {
+			t.Fatalf("expected definition %q to be identified as proper/biographical", proper)
+		}
+	}
+
+	for _, common := range []string{
+		"a warm dry wind that blows down the northern slopes of the Alps",
+		"the realization that others have inner lives",
+		"to make something better or more tolerable",
+		"full of or shedding light; bright or shining",
+		"a deep prolonged loud noise",
+		"a happy or beneficial event that happens by chance",
+	} {
+		if isProperNounOrBiographicalDefinition(common) {
+			t.Fatalf("expected common definition %q NOT to be biographical", common)
+		}
+	}
+
+	for _, phrase := range []string{"max weber", "current of air", "new york", "stephen king", "united states"} {
+		if !isMultiWordPhrase(phrase) {
+			t.Fatalf("expected phrase %q to be multi-word", phrase)
+		}
+	}
+
+	for _, single := range []string{"foehn", "sonder", "ameliorate", "luminous", "bellow", "serendipity", "state-of-the-art"} {
+		if isMultiWordPhrase(single) {
+			t.Fatalf("expected single word %q NOT to be multi-word phrase", single)
+		}
+	}
+}
+
+func TestCorpusSourceSkipsMultiWordAndProperNounCandidates(t *testing.T) {
+	dir := t.TempDir()
+	corpus := filepath.Join(dir, "vocab.csv")
+	csvContent := "1,max weber,sociologist,German sociologist (1864-1920)\n" +
+		"2,current of air,wind,a flow of air\n" +
+		"3,aachen,city,a city in western Germany\n" +
+		"4,foehn,wind,a warm dry wind that blows down the northern slopes of the Alps\n" +
+		"5,serendipity,luck,a happy accident\n"
+	if err := os.WriteFile(corpus, []byte(csvContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus}}
+	candidates, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatalf("candidates: %v", err)
+	}
+	if len(candidates) != 2 {
+		t.Fatalf("expected exactly 2 valid candidates (foehn, serendipity), got %d: %+v", len(candidates), candidates)
+	}
+	if candidates[0].Title != "foehn" || candidates[1].Title != "serendipity" {
+		t.Fatalf("unexpected candidates: %+v", candidates)
+	}
+}
+
+func TestWordNetSQLiteStemsTableEnrichment(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "dictionary.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`create table dictionary(word text, part_of_speech text, definition text)`,
+		`create table stems(word text, google_ngram_frequency integer)`,
+		`insert into dictionary(word, part_of_speech, definition) values ('foehn', 'n', 'a warm dry wind'), ('max weber', 'n', 'German sociologist (1864-1920)'), ('obscure_word', 'n', 'rare word')`,
+		`insert into stems(word, google_ngram_frequency) values ('foehn', 5000), ('max weber', 0), ('obscure_word', 0)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	enrichment, err := loadSQLiteWordEnrichment(dbPath)
+	if err != nil {
+		t.Fatalf("load enrichment: %v", err)
+	}
+	if _, ok := enrichment["foehn"]; !ok {
+		t.Fatal("expected foehn in enrichment")
+	}
+	if _, ok := enrichment["max weber"]; ok {
+		t.Fatal("expected max weber to be excluded from enrichment")
+	}
+	if _, ok := enrichment["obscure_word"]; ok {
+		t.Fatal("expected zero-frequency stem to be excluded from enrichment")
+	}
+}
+
 func TestLocalPoetAssistantDatabaseEnrichesAmeliorate(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {

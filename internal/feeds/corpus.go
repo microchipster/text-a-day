@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -119,7 +120,13 @@ func (c *CorpusSource) Candidates(ctx context.Context, state model.StreamState) 
 
 func sortedDictionaryWords(dictionary map[string]wordEnrichment) []string {
 	words := make([]string, 0, len(dictionary))
-	for word := range dictionary {
+	for word, entry := range dictionary {
+		if strings.TrimSpace(entry.Definition) == "" {
+			continue
+		}
+		if isNumericOrInvalidWord(word) || isMultiWordPhrase(word) {
+			continue
+		}
 		words = append(words, word)
 	}
 	sort.Strings(words)
@@ -228,10 +235,17 @@ func loadWordEnrichment(ctx context.Context, path string) (map[string]wordEnrich
 	}
 	normalized := map[string]wordEnrichment{}
 	for word, entry := range result {
+		key := normalizeWord(word)
+		if isMultiWordPhrase(key) {
+			continue
+		}
+		if isProperNounOrBiographicalDefinition(entry.Definition) {
+			continue
+		}
 		if entry.PartOfSpeech != "" {
 			entry.DefinitionTypes = []string{entry.PartOfSpeech}
 		}
-		normalized[normalizeWord(word)] = entry
+		normalized[key] = entry
 	}
 	return normalized, nil
 }
@@ -243,7 +257,18 @@ func loadSQLiteWordEnrichment(path string) (map[string]wordEnrichment, error) {
 		return nil, fmt.Errorf("open %q: %w", path, err)
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT word, part_of_speech, definition FROM dictionary WHERE word <> ''`)
+
+	var stemsExists int
+	_ = db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='stems'`).Scan(&stemsExists)
+
+	var query string
+	if stemsExists > 0 {
+		query = `SELECT d.word, d.part_of_speech, d.definition FROM stems s JOIN dictionary d ON s.word = d.word WHERE s.google_ngram_frequency > 0`
+	} else {
+		query = `SELECT word, part_of_speech, definition FROM dictionary WHERE word <> ''`
+	}
+
+	rows, err := db.Query(query)
 	if err != nil {
 		return nil, fmt.Errorf("read dictionary table in %q: %w", path, err)
 	}
@@ -253,10 +278,17 @@ func loadSQLiteWordEnrichment(path string) (map[string]wordEnrichment, error) {
 		if err := rows.Scan(&word, &partOfSpeech, &definition); err != nil {
 			return nil, fmt.Errorf("scan dictionary table in %q: %w", path, err)
 		}
+		defStr := strings.TrimSpace(definition.String)
+		if defStr == "" || isProperNounOrBiographicalDefinition(defStr) {
+			continue
+		}
 		key := normalizeWord(word.String)
+		if isMultiWordPhrase(key) {
+			continue
+		}
 		entry := result[key]
-		entry.Definition = strings.TrimSpace(strings.Join(nonEmpty([]string{entry.Definition, definition.String}), "; "))
-		if definition.String != "" {
+		entry.Definition = strings.TrimSpace(strings.Join(nonEmpty([]string{entry.Definition, defStr}), "; "))
+		if defStr != "" && partOfSpeech.String != "" {
 			entry.DefinitionTypes = append(entry.DefinitionTypes, partOfSpeech.String)
 		}
 		result[key] = entry
@@ -265,24 +297,23 @@ func loadSQLiteWordEnrichment(path string) (map[string]wordEnrichment, error) {
 		return nil, fmt.Errorf("iterate dictionary table in %q: %w", path, err)
 	}
 	pronunciations, err := db.Query(`SELECT word, stress_syllables FROM word_variants WHERE stress_syllables IS NOT NULL AND stress_syllables <> '' ORDER BY rowid`)
-	if err != nil {
-		return nil, fmt.Errorf("read word pronunciations in %q: %w", path, err)
-	}
-	defer pronunciations.Close()
-	for pronunciations.Next() {
-		var word, pronunciation sql.NullString
-		if err := pronunciations.Scan(&word, &pronunciation); err != nil {
-			return nil, fmt.Errorf("scan word pronunciations in %q: %w", path, err)
+	if err == nil {
+		defer pronunciations.Close()
+		for pronunciations.Next() {
+			var word, pronunciation sql.NullString
+			if err := pronunciations.Scan(&word, &pronunciation); err != nil {
+				return nil, fmt.Errorf("scan word pronunciations in %q: %w", path, err)
+			}
+			key := normalizeWord(word.String)
+			entry := result[key]
+			if entry.Pronunciation == "" {
+				entry.Pronunciation = strings.TrimSpace(pronunciation.String)
+				result[key] = entry
+			}
 		}
-		key := normalizeWord(word.String)
-		entry := result[key]
-		if entry.Pronunciation == "" {
-			entry.Pronunciation = strings.TrimSpace(pronunciation.String)
-			result[key] = entry
+		if err := pronunciations.Err(); err != nil {
+			return nil, fmt.Errorf("iterate word pronunciations in %q: %w", path, err)
 		}
-	}
-	if err := pronunciations.Err(); err != nil {
-		return nil, fmt.Errorf("iterate word pronunciations in %q: %w", path, err)
 	}
 	thesaurus, err := db.Query(`SELECT word, synonyms, antonyms FROM thesaurus WHERE word <> ''`)
 	if err == nil {
@@ -301,8 +332,6 @@ func loadSQLiteWordEnrichment(path string) (map[string]wordEnrichment, error) {
 		if err := thesaurus.Err(); err != nil {
 			return nil, fmt.Errorf("iterate thesaurus table in %q: %w", path, err)
 		}
-	} else {
-		return nil, fmt.Errorf("read thesaurus table in %q: %w", path, err)
 	}
 	return result, nil
 }
@@ -589,12 +618,87 @@ func loadSkipWords(ctx context.Context, paths ...string) (map[string]struct{}, e
 	return set, nil
 }
 
+var (
+	dateBiographicalRegex = regexp.MustCompile(`(?i)\(\s*(?:born\s+in\s+)?(?:\d{3,4}\s*-\s*\d{3,4}|\d{3,4}\s*-|born\s+in\s+\d{3,4}|\d{1,2}(?:st|nd|rd|th)\s+century|fl\.\s+\d{3,4})\s*\)`)
+
+	geoDefinitionRegex = regexp.MustCompile(`(?i)^(?:(?:a|the|an)\s+)?(?:capital|largest city|city|port|town|province|state|river|mountain|island|country|republic|lake|county|ancient city|village|administrative district|borough|department|kingdom|principality|seaport|peninsula|strait|volcano|sheikhdom|sultanate|emirate|archipelago|atoll|oasis|plateau|gulf|bay|sea|ocean|canal)\s+(?:in|of|on|near)\b|^capital\s+of\s+`)
+
+	bioDefinitionRegex = regexp.MustCompile(`(?i)^(?:(?:United States|American|English|British|French|German|Italian|Spanish|Russian|Greek|Roman|Irish|Scottish|Welsh|Austrian|Polish|Swedish|Norwegian|Danish|Finnish|Dutch|Belgian|Swiss|Canadian|Australian|Chinese|Japanese|Indian|Jewish|Egyptian|Persian|Arab|Hungarian|Czech|Mexican|Brazilian)\s+(?:sociologist|painter|poet|general|physicist|chemist|biologist|author|writer|novelist|mathematician|philosopher|composer|conductor|inventor|educator|statesman|politician|jurist|astronomer|sculptor|dramatist|playwright|architect|naturalist|botanist|zoologist|economist|historian|psychologist|theologian|explorer|archaeologist|physician|surgeon|prizefighter|athlete|swimmer|runner|tennis player|actor|actress|comedian|comedienne|singer|filmmaker|clergyman|abbot|bishop|pope|king|queen|emperor|empress|prince|princess|duke|duchess|monarch|ruler|czar|tsar|president|prime minister)|(?:\d+(?:st|nd|rd|th)\s+)?(?:President|Prime Minister|King|Queen|Emperor|Pope|Baron|Earl|Viscount|Duke|Count|Lord)\s+(?:of|who)|an indigenous person who was born|\((?:Greek|Roman|Norse|Egyptian|Hindu)\s+mythology\)\s+(?:the|a)\s+)`)
+)
+
+func isProperNounOrBiographicalDefinition(def string) bool {
+	def = strings.TrimSpace(def)
+	if def == "" {
+		return false
+	}
+	if dateBiographicalRegex.MatchString(def) {
+		return true
+	}
+	if geoDefinitionRegex.MatchString(def) {
+		return true
+	}
+	if bioDefinitionRegex.MatchString(def) {
+		return true
+	}
+	return false
+}
+
+func isMultiWordPhrase(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.Contains(text, " ") || strings.Contains(text, "_")
+}
+
+func isProperNounOrBiographicalCandidate(candidate model.Candidate) bool {
+	if meaning, ok := candidate.Metadata["meaning"]; ok && isProperNounOrBiographicalDefinition(meaning) {
+		return true
+	}
+	if def, ok := candidate.Metadata["definition"]; ok && isProperNounOrBiographicalDefinition(def) {
+		return true
+	}
+	if sentence, ok := candidate.Metadata["sentence"]; ok && isProperNounOrBiographicalDefinition(sentence) {
+		return true
+	}
+	if isProperNounOrBiographicalDefinition(candidate.Body) {
+		return true
+	}
+
+	meaning := strings.TrimSpace(candidate.Metadata["meaning"])
+	if meaning == "" {
+		meaning = strings.TrimSpace(candidate.Metadata["definition"])
+	}
+	if meaning == "" {
+		meaning = strings.TrimSpace(candidate.Body)
+	}
+	if meaning != "" {
+		defs := strings.Split(meaning, "; ")
+		allBiographical := true
+		for _, def := range defs {
+			if !isProperNounOrBiographicalDefinition(def) {
+				allBiographical = false
+				break
+			}
+		}
+		if allBiographical {
+			return true
+		}
+	}
+	return false
+}
+
 func shouldSkipCorpusCandidate(candidate model.Candidate, skipWords map[string]struct{}, kind string) bool {
 	if isVocabKind(kind) {
 		if isNumericOrInvalidWord(candidate.Title) {
 			return true
 		}
-		if word, ok := candidate.Metadata["word"]; ok && isNumericOrInvalidWord(word) {
+		if isMultiWordPhrase(candidate.Title) {
+			return true
+		}
+		if word, ok := candidate.Metadata["word"]; ok {
+			if isNumericOrInvalidWord(word) || isMultiWordPhrase(word) {
+				return true
+			}
+		}
+		if isProperNounOrBiographicalCandidate(candidate) {
 			return true
 		}
 	}
