@@ -186,7 +186,9 @@ func (h *Handler) all(ctx context.Context, now time.Time, action string, send fu
 		_ = send(fmt.Sprintf("⏳ %s \"%s all\" across %d public stream(s)...", actionVerb, action, len(specs)))
 	}
 	results := make([]string, 0, len(specs))
+	upToDate := make([]string, 0, len(specs))
 	failed := make([]string, 0, len(specs))
+	succeeded := 0
 	for i, spec := range specs {
 		if send != nil {
 			actionVerb := "processing"
@@ -211,12 +213,20 @@ func (h *Handler) all(ctx context.Context, now time.Time, action string, send fu
 			return "", fmt.Errorf("unsupported all-stream action %q", action)
 		}
 		if err != nil {
-			failed = append(failed, fmt.Sprintf("%s: %v", spec.ID, err))
-			if send != nil {
-				_ = send(fmt.Sprintf("❌ %s failed: %v", spec.ID, err))
+			if strings.Contains(err.Error(), "has no newer text yet") || strings.Contains(err.Error(), "already posted") {
+				upToDate = append(upToDate, fmt.Sprintf("%s: %v", spec.ID, err))
+				if send != nil {
+					_ = send(fmt.Sprintf("ℹ️ [%d/%d] %s: %v", i+1, len(specs), spec.ID, err))
+				}
+			} else {
+				failed = append(failed, fmt.Sprintf("%s: %v", spec.ID, err))
+				if send != nil {
+					_ = send(fmt.Sprintf("❌ [%d/%d] %s failed: %v", i+1, len(specs), spec.ID, err))
+				}
 			}
 			continue
 		}
+		succeeded++
 		output = h.withRoomLink(spec.ID, output)
 		if send != nil {
 			if err := send(output); err != nil {
@@ -231,11 +241,18 @@ func (h *Handler) all(ctx context.Context, now time.Time, action string, send fu
 			_ = send(fmt.Sprintf("⚠️ Finished \"%s all\" with %d failure(s)", action, len(failed)))
 			return "", fmt.Errorf("%d of %d stream(s) failed: %s", len(failed), len(specs), strings.Join(failed, "; "))
 		}
+		if len(upToDate) > 0 {
+			_ = send(fmt.Sprintf("✅ Finished \"%s all\" (%d posted, %d up-to-date)", action, succeeded, len(upToDate)))
+			return "", nil
+		}
 		_ = send(fmt.Sprintf("✅ Finished \"%s all\"", action))
 		return "", nil
 	}
 	if len(failed) > 0 {
 		return strings.Join(results, "\n\n"), fmt.Errorf("%d of %d stream(s) failed: %s", len(failed), len(specs), strings.Join(failed, "; "))
+	}
+	if len(results) == 0 && len(upToDate) > 0 {
+		return strings.Join(upToDate, "\n\n"), nil
 	}
 	return strings.Join(results, "\n\n"), nil
 }

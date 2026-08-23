@@ -355,18 +355,31 @@ func (s *Service) RunDue(ctx context.Context, now time.Time) ([]string, error) {
 
 func (s *Service) RunStream(ctx context.Context, streamID string, now time.Time) (string, error) {
 	defer s.lockRun()()
+	s.logger.Printf("stream %s: run initiated (time=%s)", streamID, now.Format(time.RFC3339))
+	start := time.Now()
 	spec, ok := s.streamSpec(streamID)
 	if !ok {
 		return "", fmt.Errorf("unknown stream %q", streamID)
 	}
+	var res string
+	var err error
 	if s.isTextADay(spec) {
-		return s.runTextADay(ctx, spec, now)
+		res, err = s.runTextADay(ctx, spec, now)
+	} else {
+		res, err = s.runStream(ctx, spec, now)
 	}
-	return s.runStream(ctx, spec, now)
+	if err != nil {
+		s.logger.Printf("stream %s: run failed in %v: %v", streamID, time.Since(start), err)
+	} else {
+		s.logger.Printf("stream %s: run completed in %v: %s", streamID, time.Since(start), res)
+	}
+	return res, err
 }
 
 func (s *Service) RepeatStream(ctx context.Context, streamID string, now time.Time) (string, error) {
 	defer s.lockRun()()
+	s.logger.Printf("stream %s: repeat initiated (time=%s)", streamID, now.Format(time.RFC3339))
+	start := time.Now()
 	spec, ok := s.streamSpec(streamID)
 	if !ok {
 		return "", fmt.Errorf("unknown stream %q", streamID)
@@ -388,8 +401,10 @@ func (s *Service) RepeatStream(ctx context.Context, streamID string, now time.Ti
 	}
 	post := renderCandidate(spec, choice, now).AsPost(streamID, roomID)
 	if err := s.poster.Post(ctx, post); err != nil {
+		s.logger.Printf("stream %s: repeat post failed in %v: %v", streamID, time.Since(start), err)
 		return "", err
 	}
+	s.logger.Printf("stream %s: repeated %s to %s in %v", streamID, rec.ItemID, roomID, time.Since(start))
 	return fmt.Sprintf("repeated %s to %s (%s)", streamID, roomID, rec.ItemID), nil
 }
 
@@ -436,6 +451,8 @@ func normalizeWordTitle(value string) string {
 
 func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time) (string, error) {
 	defer s.lockRun()()
+	s.logger.Printf("stream %s: next initiated (time=%s)", streamID, now.Format(time.RFC3339))
+	start := time.Now()
 	spec, ok := s.streamSpec(streamID)
 	if !ok {
 		return "", fmt.Errorf("unknown stream %q", streamID)
@@ -446,7 +463,9 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 			if parsed, err := time.Parse("2006-01-02", day); err == nil {
 				next := parsed.AddDate(0, 0, 1)
 				if s.localDay(next) > s.localDay(now) {
-					return "", fmt.Errorf("%s has no newer text yet: the latest day %s is already posted and the source publishes one entry per day; try again after %s", spec.ID, s.localDay(now), s.localDay(next))
+					err := fmt.Errorf("%s has no newer text yet: the latest day %s is already posted and the source publishes one entry per day; try again after %s", spec.ID, s.localDay(now), s.localDay(next))
+					s.logger.Printf("stream %s: %v", streamID, err)
+					return "", err
 				}
 				now = next
 			}
@@ -454,10 +473,17 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 	}
 	last, hasLast := s.store.LastShown(streamID)
 	if s.isTextADay(spec) {
-		return s.runTextADay(ctx, spec, now)
+		res, err := s.runTextADay(ctx, spec, now)
+		if err != nil {
+			s.logger.Printf("stream %s: next failed in %v: %v", streamID, time.Since(start), err)
+		} else {
+			s.logger.Printf("stream %s: next completed in %v: %s", streamID, time.Since(start), res)
+		}
+		return res, err
 	}
 	src, err := s.sourceFor(spec)
 	if err != nil {
+		s.logger.Printf("stream %s: next load source failed in %v: %v", streamID, time.Since(start), err)
 		return "", err
 	}
 	state := s.store.StreamState(streamID)
@@ -472,6 +498,7 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 	}
 	candidates, nextState, err := src.Candidates(ctx, state)
 	if err != nil {
+		s.logger.Printf("stream %s: next candidates fetch failed in %v: %v", streamID, time.Since(start), err)
 		return "", err
 	}
 	if s.isQuoteSource(spec) {
@@ -495,6 +522,7 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 			}
 			reject, reason, judged, judgeErr := s.shouldSkipQuoteCandidate(ctx, spec, choice)
 			if judgeErr != nil {
+				s.logger.Printf("stream %s: judge quote error for %s in %v: %v", streamID, choice.ItemID, time.Since(start), judgeErr)
 				return "", fmt.Errorf("judge quote %q for stream %q: %w", choice.ItemID, spec.ID, judgeErr)
 			}
 			if !judged || !reject {
@@ -511,15 +539,19 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 			s.logger.Printf("quote judge rejected %s: %s", choice.ItemID, reason)
 		}
 		if !selected {
-			return "", fmt.Errorf("all quote candidates were rejected by AI for stream %q", spec.ID)
+			err := fmt.Errorf("all quote candidates were rejected by AI for stream %q", spec.ID)
+			s.logger.Printf("stream %s: %v", streamID, err)
+			return "", err
 		}
 	} else {
 		choice, decision, err = s.selector.PickNext(now, streamID, s.selectionRoomID(spec), candidates, s.store, excludedID, excludedFingerprint)
 		if err != nil {
+			s.logger.Printf("stream %s: pick candidate failed in %v: %v", streamID, time.Since(start), err)
 			return "", err
 		}
 		selected = true
 	}
+	s.logger.Printf("stream %s: selected next candidate %s (%q, weight=%.2f, reason=%s)", spec.ID, choice.ItemID, choice.Title, choice.Weight, decision.Reason)
 	if s.isWordSource(spec) {
 		if boosted, changed, boostErr := s.boostWordCandidate(ctx, spec, choice); boostErr != nil {
 			s.logf("word sentence boost hard failure stream=%q word=%q item=%q error=%v", spec.ID, choice.Title, choice.ItemID, boostErr)
@@ -530,11 +562,13 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {
+		s.logger.Printf("stream %s: ensure room failed in %v: %v", streamID, time.Since(start), err)
 		return "", err
 	}
 	rendered := renderCandidate(spec, choice, now)
 	post := rendered.AsPost(streamID, roomID)
 	if err := s.poster.Post(ctx, post); err != nil {
+		s.logger.Printf("stream %s: post failed in %v: %v", streamID, time.Since(start), err)
 		return "", err
 	}
 	raw := rawCandidate(spec, choice)
@@ -545,6 +579,7 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 	if err := s.store.UpdateStreamState(state); err != nil {
 		return "", err
 	}
+	s.logger.Printf("stream %s: next posted %s to %s (%s) in %v", streamID, raw.ItemID, roomID, raw.Title, time.Since(start))
 	return fmt.Sprintf("posted %s to %s (%s)", streamID, roomID, raw.ItemID), nil
 }
 
@@ -680,6 +715,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 		}
 		selected = true
 	}
+	s.logger.Printf("stream %s: selected candidate %s (%q, weight=%.2f, reason=%s)", spec.ID, choice.ItemID, choice.Title, choice.Weight, decision.Reason)
 	if selected && s.isWordSource(spec) {
 		if boosted, changed, err := s.boostWordCandidate(ctx, spec, choice); err != nil {
 			s.logf("word sentence boost hard failure stream=%q word=%q item=%q error=%v", spec.ID, choice.Title, choice.ItemID, err)
@@ -690,11 +726,13 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {
+		s.logger.Printf("stream %s: ensure room failed: %v", spec.ID, err)
 		return "", err
 	}
 	rendered := renderCandidate(spec, choice, now)
 	post := rendered.AsPost(spec.ID, roomID)
 	if err := s.poster.Post(ctx, post); err != nil {
+		s.logger.Printf("stream %s: post to room %s failed: %v", spec.ID, roomID, err)
 		return "", err
 	}
 	raw := rawCandidate(spec, choice)
@@ -710,6 +748,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	if err := s.store.UpdateStreamState(state); err != nil {
 		return "", err
 	}
+	s.logger.Printf("stream %s: posted candidate %s to room %s", spec.ID, choice.ItemID, roomID)
 	return fmt.Sprintf("posted %s to %s (%s)", spec.ID, roomID, choice.ItemID), nil
 }
 
@@ -1427,18 +1466,22 @@ func (s *Service) previewTextADay(ctx context.Context, spec model.StreamSpec, no
 }
 
 func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now time.Time) (string, error) {
+	s.logger.Printf("stream %s: loading Text A Day for %s", spec.ID, now.Format("2006-01-02"))
 	result, err := s.textADay.Inspect(ctx, now)
 	if err != nil {
+		s.logger.Printf("stream %s: inspect Text A Day failed: %v", spec.ID, err)
 		return "", fmt.Errorf("load Text A Day for stream %q: %w", spec.ID, err)
 	}
 	roomID, err := s.ensureRoom(ctx, spec)
 	if err != nil {
+		s.logger.Printf("stream %s: ensure room failed: %v", spec.ID, err)
 		return "", err
 	}
 	raw := rawCandidate(spec, result.Candidate)
 	rendered := renderCandidate(spec, raw, now)
 	post := rendered.AsPost(spec.ID, roomID)
 	if err := s.poster.Post(ctx, post); err != nil {
+		s.logger.Printf("stream %s: post to room %s failed: %v", spec.ID, roomID, err)
 		return "", err
 	}
 	state := s.store.StreamState(spec.ID)
@@ -1470,6 +1513,7 @@ func (s *Service) runTextADay(ctx context.Context, spec model.StreamSpec, now ti
 	if err := s.store.RecordSelection(rec); err != nil {
 		return "", err
 	}
+	s.logger.Printf("stream %s: posted Text A Day %s (%q, day=%s) to room %s", spec.ID, result.Candidate.ItemID, result.Candidate.Title, result.Document.DayKey, roomID)
 	return fmt.Sprintf("posted %s to %s (%s)", spec.ID, roomID, result.Candidate.ItemID), nil
 }
 
@@ -1478,7 +1522,15 @@ func (s *Service) FormatCommand(ctx context.Context, input string) (string, erro
 }
 
 func (s *Service) FormatCommandStream(ctx context.Context, input string, send func(string) error) (string, error) {
-	return s.manager.HandleStream(ctx, input, time.Now().UTC(), send)
+	s.logger.Printf("control plane: handling command %q (streamed=%t)", input, send != nil)
+	start := time.Now()
+	out, err := s.manager.HandleStream(ctx, input, time.Now().UTC(), send)
+	if err != nil {
+		s.logger.Printf("control plane: command %q finished with error in %v: %v", input, time.Since(start), err)
+	} else {
+		s.logger.Printf("control plane: command %q completed in %v", input, time.Since(start))
+	}
+	return out, err
 }
 
 func (s *Service) StreamCommand(ctx context.Context, input string, send func(string) error) error {
@@ -1497,14 +1549,24 @@ func (s *Service) FormatDMCommandStream(ctx context.Context, userID, input strin
 	if userID == "" {
 		return "user id is required", nil
 	}
+	s.logger.Printf("control plane: handling DM command %q for %s (streamed=%t)", input, userID, send != nil)
+	start := time.Now()
 	fields := strings.Fields(strings.TrimSpace(input))
 	if len(fields) > 0 && strings.EqualFold(fields[0], "histogram") {
 		if len(fields) < 2 {
 			return "usage: histogram <path>", nil
 		}
-		return s.setPrivateWordHistogram(ctx, userID, fields[1])
+		out, err := s.setPrivateWordHistogram(ctx, userID, fields[1])
+		s.logger.Printf("control plane: DM histogram command for %s completed in %v: %v", userID, time.Since(start), err)
+		return out, err
 	}
-	return s.manager.HandleStream(ctx, input, time.Now().UTC(), send)
+	out, err := s.manager.HandleStream(ctx, input, time.Now().UTC(), send)
+	if err != nil {
+		s.logger.Printf("control plane: DM command %q for %s finished with error in %v: %v", input, userID, time.Since(start), err)
+	} else {
+		s.logger.Printf("control plane: DM command %q for %s completed in %v", input, userID, time.Since(start))
+	}
+	return out, err
 }
 
 func (s *Service) StreamDMCommand(ctx context.Context, userID, input string, send func(string) error) error {

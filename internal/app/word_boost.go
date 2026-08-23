@@ -70,14 +70,16 @@ func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec,
 		s.logf("word sentence boost failed word=%q error=%v", candidate.Title, err)
 		return candidate, false, err
 	}
+	s.logf("word sentence boost requesting enhancement for %q model=%q", candidate.Title, modelName)
+	start := time.Now()
 	result, err := s.requestWordSentence(ctx, apiKey, baseURL, modelName, wordBoostPrompt(spec, candidate))
 	if err != nil {
-		s.logf("word sentence boost failed word=%q model=%q error=%v", candidate.Title, modelName, err)
+		s.logf("word sentence boost failed word=%q model=%q in %v error=%v", candidate.Title, modelName, time.Since(start), err)
 		return candidate, false, err
 	}
 	if result.Sentence == "" {
 		err := errors.New("empty word sentence boost")
-		s.logf("word sentence boost failed word=%q model=%q error=%v", candidate.Title, modelName, err)
+		s.logf("word sentence boost failed word=%q model=%q in %v error=%v", candidate.Title, modelName, time.Since(start), err)
 		return candidate, false, err
 	}
 	boosted := applyWordSentenceBoost(candidate, result.Sentence)
@@ -92,6 +94,7 @@ func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec,
 			boosted.Metadata["rhymes"] = rhymes
 		}
 	}
+	s.logf("word sentence boost completed for %q in %v (pronunciation=%s, rhymes=%d)", candidate.Title, time.Since(start), boosted.Metadata["pronunciation"], len(vetRhymeList(result.Rhymes)))
 	return boosted, true, nil
 }
 

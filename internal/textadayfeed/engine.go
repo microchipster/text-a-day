@@ -519,10 +519,15 @@ func (e *Engine) finalizeDocument(ctx context.Context, doc *Document) error {
 	if strings.TrimSpace(doc.Summary) != "" && doc.SummaryPromptVersion == summaryPromptVersion {
 		return nil
 	}
+	title := doc.Fields["title"]
+	e.logf("textaday: generating AI summary for document %q (day=%s, model=%s)", title, doc.DayKey, e.model)
+	start := time.Now()
 	summary, err := e.generateSummary(ctx, *doc)
 	if err != nil {
+		e.logf("textaday: generate AI summary failed in %v: %v", time.Since(start), err)
 		return fmt.Errorf("generate Text A Day summary: %w", err)
 	}
+	e.logf("textaday: generated AI summary for %q in %v (%d chars)", title, time.Since(start), len(summary))
 	doc.Summary = summary
 	doc.SummaryPromptVersion = summaryPromptVersion
 	doc.Cache.Summary = doc.Summary

@@ -91,11 +91,15 @@ func (s *Service) shouldSkipQuoteCandidate(ctx context.Context, spec model.Strea
 	prompt := quoteJudgePrompt(spec, candidate)
 	var lastErr error
 	for _, modelName := range models {
+		s.logger.Printf("quote judge: evaluating candidate %s (%q by %q) with model %s", candidate.ItemID, candidate.Title, candidate.Metadata["author"], modelName)
+		start := time.Now()
 		decision, err := s.requestQuoteDecision(ctx, apiKey, baseURL, modelName, prompt)
 		if err != nil {
+			s.logger.Printf("quote judge: model %s evaluation failed in %v: %v", modelName, time.Since(start), err)
 			lastErr = fmt.Errorf("model %s: %w", modelName, err)
 			continue
 		}
+		s.logger.Printf("quote judge: model %s decided approve=%t in %v (reason=%q)", modelName, decision.Approve, time.Since(start), decision.Reason)
 		return !decision.Approve, decision.Reason, true, nil
 	}
 	return false, "", false, lastErr

@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -380,7 +381,7 @@ func TestHandleStreamAllContinuesAcrossStreamFailure(t *testing.T) {
 		t.Fatalf("expected empty final return string when send callback used, got %q", out)
 	}
 	joined := strings.Join(messages, "\n")
-	if !strings.Contains(joined, "❌ quote-of-the-day failed") {
+	if !strings.Contains(joined, "quote-of-the-day failed") {
 		t.Fatalf("expected a failure notice for the failing stream: %#v", messages)
 	}
 	if !strings.Contains(joined, "next:word-of-the-day") && !strings.Contains(joined, "word-of-the-day") {
@@ -397,5 +398,53 @@ func TestHandleStreamAllContinuesAcrossStreamFailure(t *testing.T) {
 	}
 	if foundLinks != 1 {
 		t.Fatalf("expected exactly 1 room link (healthy stream result), got %d", foundLinks)
+	}
+}
+
+type upToDateControlPlane struct {
+	fakeControlPlane
+}
+
+func (u upToDateControlPlane) NextStream(ctx context.Context, streamID string, now time.Time) (string, error) {
+	if streamID == "text-a-day" {
+		return "", fmt.Errorf("text-a-day has no newer text yet: the latest day 2026-08-23 is already posted and the source publishes one entry per day; try again after 2026-08-24")
+	}
+	return u.fakeControlPlane.NextStream(ctx, streamID, now)
+}
+
+func TestHandleStreamAllDistinguishesUpToDateDailyStream(t *testing.T) {
+	runIDs := []string{}
+	h := New(upToDateControlPlane{
+		fakeControlPlane: fakeControlPlane{
+			streams: []model.StreamSpec{
+				{ID: "text-a-day", Kind: model.StreamKindPublic, Room: model.RoomSpec{RoomID: "!text:example.com"}},
+				{ID: "word-of-the-day", Kind: model.StreamKindPublic, Room: model.RoomSpec{RoomID: "!word:example.com"}},
+			},
+			runIDs: &runIDs,
+		},
+	})
+
+	messages := []string{}
+	send := func(msg string) error {
+		messages = append(messages, msg)
+		return nil
+	}
+
+	out, err := h.HandleStream(context.Background(), "next all", time.Now(), send)
+	if err != nil {
+		t.Fatalf("expected nil error when streams are successful or up-to-date, got: %v", err)
+	}
+	if out != "" {
+		t.Fatalf("expected empty final return string when send callback used, got %q", out)
+	}
+	joined := strings.Join(messages, "\n")
+	if !strings.Contains(joined, "ℹ️ [1/2] text-a-day: text-a-day has no newer text yet") {
+		t.Fatalf("expected informational notice for up-to-date stream: %#v", messages)
+	}
+	if !strings.Contains(joined, "!word:example.com") {
+		t.Fatalf("expected healthy stream to advance: %#v", messages)
+	}
+	if !strings.Contains(joined, "✅ Finished \"next all\" (1 posted, 1 up-to-date)") {
+		t.Fatalf("expected up-to-date aware finish notice: %#v", messages)
 	}
 }

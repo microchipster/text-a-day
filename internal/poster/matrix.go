@@ -1000,8 +1000,11 @@ func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event)
 	p.mu.Unlock()
 	if p.matchesManagementRoom(evt.RoomID) && handler != nil {
 		if !p.isPublicAdmin(evt.Sender) {
+			p.logger.Printf("matrix: ignored command %q from non-admin %s in management room %s", body, evt.Sender, evt.RoomID)
 			return
 		}
+		p.logger.Printf("matrix: received management command %q from %s in room %s", body, evt.Sender, evt.RoomID)
+		start := time.Now()
 		if streamHandler != nil {
 			go func() {
 				send := func(output string) error {
@@ -1010,13 +1013,21 @@ func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event)
 				}
 				err := streamHandler(ctx, body, send)
 				if err != nil {
+					p.logger.Printf("matrix: management command %q from %s finished with error in %v: %v", body, evt.Sender, time.Since(start), err)
 					p.sendCommandReply(ctx, evt.RoomID, "", err)
+				} else {
+					p.logger.Printf("matrix: management command %q from %s completed successfully in %v", body, evt.Sender, time.Since(start))
 				}
 			}()
 			return
 		}
 		go func() {
 			output, err := handler(ctx, body)
+			if err != nil {
+				p.logger.Printf("matrix: management command %q from %s finished with error in %v: %v", body, evt.Sender, time.Since(start), err)
+			} else {
+				p.logger.Printf("matrix: management command %q from %s completed successfully in %v", body, evt.Sender, time.Since(start))
+			}
 			p.sendCommandReply(ctx, evt.RoomID, output, err)
 		}()
 		return
@@ -1024,6 +1035,8 @@ func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event)
 	if !isDM || (dmHandler == nil && dmStreamHandler == nil) {
 		return
 	}
+	p.logger.Printf("matrix: received DM command %q from %s in room %s", body, dmUser, evt.RoomID)
+	start := time.Now()
 	if dmStreamHandler != nil {
 		go func() {
 			send := func(output string) error {
@@ -1032,13 +1045,21 @@ func (p *MatrixPoster) handleMessageEvent(ctx context.Context, evt *event.Event)
 			}
 			err := dmStreamHandler(ctx, dmUser, body, send)
 			if err != nil {
+				p.logger.Printf("matrix: DM command %q from %s finished with error in %v: %v", body, dmUser, time.Since(start), err)
 				p.sendCommandReply(ctx, evt.RoomID, "", err)
+			} else {
+				p.logger.Printf("matrix: DM command %q from %s completed successfully in %v", body, dmUser, time.Since(start))
 			}
 		}()
 		return
 	}
 	go func() {
 		output, err := dmHandler(ctx, dmUser, body)
+		if err != nil {
+			p.logger.Printf("matrix: DM command %q from %s finished with error in %v: %v", body, dmUser, time.Since(start), err)
+		} else {
+			p.logger.Printf("matrix: DM command %q from %s completed successfully in %v", body, dmUser, time.Since(start))
+		}
 		p.sendCommandReply(ctx, evt.RoomID, output, err)
 	}()
 }
@@ -1344,8 +1365,13 @@ func (p *MatrixPoster) sendCommandReply(ctx context.Context, roomID id.RoomID, o
 	if output == "" {
 		output = "command returned no response; send help for available commands"
 	}
+	summary := strings.ReplaceAll(output, "\n", " ")
+	if len(summary) > 60 {
+		summary = summary[:60] + "..."
+	}
+	p.logger.Printf("matrix: sending command reply to %s (%d chars): %s", roomID, len(output), summary)
 	if _, err := p.client.SendText(ctx, roomID, output); err != nil {
-		p.logger.Printf("matrix command reply failed: %v", err)
+		p.logger.Printf("matrix: command reply failed to %s: %v", roomID, err)
 	}
 }
 
