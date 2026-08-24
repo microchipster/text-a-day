@@ -35,8 +35,8 @@ func TestPreviewStream(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.TextADayAIAPIKey = "test-key"
-	cfg.TextADayAIModel = "test-model"
-	cfg.TextADayAIURL = server.URL + "/api/v1"
+	cfg.TextADayAIModels = []string{"test-model"}
+	cfg.TextADayAIURLs = []string{server.URL + "/api/v1"}
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "text-a-day",
 		Name: "Text A Day",
@@ -92,8 +92,8 @@ func TestRunPostsSingleCombinedMessageAndRejectsNoNewerText(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.TextADayAIAPIKey = "test-key"
-	cfg.TextADayAIModel = "test-model"
-	cfg.TextADayAIURL = server.URL + "/api/v1"
+	cfg.TextADayAIModels = []string{"test-model"}
+	cfg.TextADayAIURLs = []string{server.URL + "/api/v1"}
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "text-a-day",
 		Name: "Text A Day",
@@ -185,8 +185,8 @@ func TestPinnedRoomIDIsPersistedAndUsed(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.TextADayAIAPIKey = "test-key"
-	cfg.TextADayAIModel = "test-model"
-	cfg.TextADayAIURL = "https://ai.example.com/v1"
+	cfg.TextADayAIModels = []string{"test-model"}
+	cfg.TextADayAIURLs = []string{"https://ai.example.com/v1"}
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "text-a-day",
 		Name: "Text A Day",
@@ -239,9 +239,8 @@ func TestRunStreamFailsWhenAllQuotesAreRejected(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.QuoteAIAPIKey = "quote-key"
-	cfg.QuoteAIModel = "test-model"
-	cfg.QuoteAIFallback = "fallback-model"
-	cfg.QuoteAIURL = server.URL + "/api/v1"
+	cfg.QuoteAIModels = []string{"test-model", "fallback-model"}
+	cfg.QuoteAIURLs = []string{server.URL + "/api/v1"}
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "quote-of-the-day",
 		Name: "Quote of the Day",
@@ -302,9 +301,8 @@ func TestRunStreamFailsWhenQuoteJudgeIsUnavailable(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.QuoteAIAPIKey = "quote-key"
-	cfg.QuoteAIModel = "test-model"
-	cfg.QuoteAIFallback = "fallback-model"
-	cfg.QuoteAIURL = server.URL + "/api/v1"
+	cfg.QuoteAIModels = []string{"test-model", "fallback-model"}
+	cfg.QuoteAIURLs = []string{server.URL + "/api/v1"}
 	cfg.Streams = []model.StreamSpec{{
 		ID:   "quote-of-the-day",
 		Name: "Quote of the Day",
@@ -374,8 +372,8 @@ func TestPreviewStreamKeepsCorpusSentenceWithoutAI(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.TextADayAIAPIKey = "summary-key"
-	cfg.TextADayAIModel = "summary-model"
-	cfg.TextADayAIURL = server.URL + "/api/v1"
+	cfg.TextADayAIModels = []string{"summary-model"}
+	cfg.TextADayAIURLs = []string{server.URL + "/api/v1"}
 	cfg.Streams = []model.StreamSpec{{
 		ID:        "word-of-the-day",
 		Name:      "Word of the Day",
@@ -455,8 +453,8 @@ func TestPreviewStreamBoostsWordSentenceWithoutCorpusSentence(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.TextADayAIAPIKey = "summary-key"
-	cfg.TextADayAIModel = "summary-model"
-	cfg.TextADayAIURL = server.URL + "/api/v1"
+	cfg.TextADayAIModels = []string{"summary-model"}
+	cfg.TextADayAIURLs = []string{server.URL + "/api/v1"}
 	cfg.Streams = []model.StreamSpec{{
 		ID:        "word-of-the-day",
 		Name:      "Word of the Day",
@@ -504,8 +502,8 @@ func TestRunStreamFailsWhenWordBoostIsUnavailable(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.TextADayAIAPIKey = "summary-key"
-	cfg.TextADayAIModel = "summary-model"
-	cfg.TextADayAIURL = server.URL + "/api/v1"
+	cfg.TextADayAIModels = []string{"summary-model"}
+	cfg.TextADayAIURLs = []string{server.URL + "/api/v1"}
 	cfg.Streams = []model.StreamSpec{{
 		ID:        "word-of-the-day",
 		Name:      "Word of the Day",
@@ -565,8 +563,8 @@ func TestWordBoostRetriesEmptyResponse(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.TextADayAIAPIKey = "summary-key"
-	cfg.TextADayAIModel = "summary-model"
-	cfg.TextADayAIURL = server.URL + "/api/v1"
+	cfg.TextADayAIModels = []string{"summary-model"}
+	cfg.TextADayAIURLs = []string{server.URL + "/api/v1"}
 	cfg.Streams = []model.StreamSpec{{
 		ID:        "word-of-the-day",
 		Name:      "Word of the Day",
@@ -712,8 +710,8 @@ func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.TextADayAIAPIKey = "summary-key"
-	cfg.TextADayAIModel = "summary-model"
-	cfg.TextADayAIURL = server.URL + "/api/v1"
+	cfg.TextADayAIModels = []string{"summary-model"}
+	cfg.TextADayAIURLs = []string{server.URL + "/api/v1"}
 	cfg.Streams = []model.StreamSpec{{
 		ID:        "word-of-the-day",
 		Name:      "Word of the Day",
@@ -1369,11 +1367,11 @@ func TestServiceHealthCheck(t *testing.T) {
 		cfg := config.Default()
 		cfg.DataDir = t.TempDir()
 		cfg.TextADayAIAPIKey = "text-key"
-		cfg.TextADayAIModel = "text-model"
-		cfg.TextADayAIURL = server.URL
+		cfg.TextADayAIModels = []string{"text-model"}
+		cfg.TextADayAIURLs = []string{server.URL}
 		cfg.QuoteAIAPIKey = "quote-key"
-		cfg.QuoteAIModel = "quote-model"
-		cfg.QuoteAIURL = server.URL
+		cfg.QuoteAIModels = []string{"quote-model"}
+		cfg.QuoteAIURLs = []string{server.URL}
 		cfg.Streams = []model.StreamSpec{
 			{
 				ID:        "text-stream",
@@ -1423,8 +1421,8 @@ func TestServiceHealthCheck(t *testing.T) {
 		cfg := config.Default()
 		cfg.DataDir = t.TempDir()
 		cfg.TextADayAIAPIKey = "text-key"
-		cfg.TextADayAIModel = "text-model"
-		cfg.TextADayAIURL = server.URL
+		cfg.TextADayAIModels = []string{"text-model"}
+		cfg.TextADayAIURLs = []string{server.URL}
 		cfg.Streams = []model.StreamSpec{
 			{
 				ID:        "text-stream",
@@ -1515,8 +1513,8 @@ func TestBoostWordCandidateFillsPronunciationAndRhymesGaps(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.TextADayAIAPIKey = "boost-key"
-	cfg.TextADayAIModel = "boost-model"
-	cfg.TextADayAIURL = server.URL + "/api/v1"
+	cfg.TextADayAIModels = []string{"boost-model"}
+	cfg.TextADayAIURLs = []string{server.URL + "/api/v1"}
 	var logs bytes.Buffer
 	service := &Service{
 		config:           cfg,
@@ -1569,8 +1567,8 @@ func TestBoostWordCandidatePreservesExistingPronunciationAndRhymes(t *testing.T)
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.TextADayAIAPIKey = "boost-key"
-	cfg.TextADayAIModel = "boost-model"
-	cfg.TextADayAIURL = server.URL + "/api/v1"
+	cfg.TextADayAIModels = []string{"boost-model"}
+	cfg.TextADayAIURLs = []string{server.URL + "/api/v1"}
 	var logs bytes.Buffer
 	service := &Service{
 		config:           cfg,
@@ -1626,5 +1624,55 @@ func TestFormatPronunciationOmitsNonCmuCompactNoise(t *testing.T) {
 	}
 	if got := formatPronunciation("IY1 L IY0 E R EY2 T"); got != "/ˈiːliːərˌeɪt/" {
 		t.Fatalf("spaced ARPABET no longer parses: %q", got)
+	}
+}
+
+func TestBoostWordCandidateFallbackOnModelFailure(t *testing.T) {
+	calls := make(map[string]int)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req chatCompletionRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		calls[req.Model]++
+		if req.Model == "primary-failing" {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"gateway error"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"sentence":"A clear sentence from fallback.","pronunciation":"/test/","rhymes":["best","rest"]}`}}},
+		})
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TextADayAIAPIKey = "boost-key"
+	cfg.TextADayAIModels = []string{"primary-failing", "secondary-working"}
+	cfg.TextADayAIURLs = []string{server.URL + "/api/v1"}
+	var logs bytes.Buffer
+	service := &Service{
+		config:           cfg,
+		logger:           log.New(&logs, "", 0),
+		quoteJudgeClient: server.Client(),
+	}
+	choice := model.Candidate{
+		Title: "testword",
+		Body:  "a word for testing",
+		Metadata: map[string]string{
+			"meaning": "a word for testing",
+		},
+	}
+	boosted, changed, err := service.boostWordCandidate(context.Background(), model.StreamSpec{Source: model.SourceSpec{Kind: "vocab_csv"}}, choice)
+	if err != nil {
+		t.Fatalf("boostWordCandidate fallback failed: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected candidate to be boosted")
+	}
+	if boosted.Metadata["sentence"] != "A clear sentence from fallback." {
+		t.Fatalf("unexpected sentence: %q", boosted.Metadata["sentence"])
+	}
+	if calls["primary-failing"] == 0 || calls["secondary-working"] == 0 {
+		t.Fatalf("expected both models to be called on fallback, got %+v", calls)
 	}
 }

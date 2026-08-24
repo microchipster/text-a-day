@@ -27,12 +27,11 @@ type Config struct {
 	MatrixCryptoPickleKey    string             `json:"matrix_crypto_pickle_key"`
 	MatrixPublicAdminUserIDs []string           `json:"matrix_public_admin_user_ids,omitempty"`
 	TextADayAIAPIKey         string             `json:"text_a_day_ai_api_key,omitempty"`
-	TextADayAIModel          string             `json:"text_a_day_ai_model,omitempty"`
-	TextADayAIURL            string             `json:"text_a_day_ai_url,omitempty"`
+	TextADayAIModels         []string           `json:"text_a_day_ai_models,omitempty"`
+	TextADayAIURLs           []string           `json:"text_a_day_ai_urls,omitempty"`
 	QuoteAIAPIKey            string             `json:"quote_ai_api_key,omitempty"`
-	QuoteAIModel             string             `json:"quote_ai_model,omitempty"`
-	QuoteAIFallback          string             `json:"quote_ai_fallback_model,omitempty"`
-	QuoteAIURL               string             `json:"quote_ai_url,omitempty"`
+	QuoteAIModels            []string           `json:"quote_ai_models,omitempty"`
+	QuoteAIURLs              []string           `json:"quote_ai_urls,omitempty"`
 	Streams                  []model.StreamSpec `json:"streams"`
 }
 
@@ -179,18 +178,18 @@ func (c Config) Validate() error {
 		return errors.New("matrix homeserver and access token must be configured together")
 	}
 	if strings.TrimSpace(c.TextADayAIAPIKey) != "" {
-		if strings.TrimSpace(c.TextADayAIModel) == "" {
+		if len(c.TextADayModels()) == 0 {
 			return errors.New("text-a-day AI model must be configured when API key is set")
 		}
-		if strings.TrimSpace(c.TextADayAIURL) == "" {
+		if len(c.TextADayURLs()) == 0 {
 			return errors.New("text-a-day AI URL must be configured when API key is set")
 		}
 	}
 	if strings.TrimSpace(c.QuoteAIAPIKey) != "" {
-		if strings.TrimSpace(c.QuoteAIModel) == "" && strings.TrimSpace(c.TextADayAIModel) == "" {
+		if len(c.QuoteModels()) == 0 {
 			return errors.New("quote AI model must be configured when API key is set")
 		}
-		if strings.TrimSpace(c.QuoteAIURL) == "" && strings.TrimSpace(c.TextADayAIURL) == "" {
+		if len(c.QuoteURLs()) == 0 {
 			return errors.New("quote AI URL must be configured when API key is set")
 		}
 	}
@@ -235,24 +234,81 @@ func (c Config) Validate() error {
 	return nil
 }
 
+func parseStringList(values []string) []string {
+	var result []string
+	seen := make(map[string]struct{})
+	for _, v := range values {
+		for _, part := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == '\n' || r == ';' }) {
+			trimmed := strings.TrimSpace(part)
+			if trimmed != "" {
+				if _, ok := seen[trimmed]; !ok {
+					seen[trimmed] = struct{}{}
+					result = append(result, trimmed)
+				}
+			}
+		}
+	}
+	return result
+}
+
+func (c Config) TextADayModels() []string {
+	return parseStringList(c.TextADayAIModels)
+}
+
+func (c Config) TextADayURLs() []string {
+	return parseStringList(c.TextADayAIURLs)
+}
+
+func (c Config) QuoteModels() []string {
+	models := parseStringList(c.QuoteAIModels)
+	if len(models) == 0 {
+		models = c.TextADayModels()
+	}
+	return models
+}
+
+func (c Config) QuoteURLs() []string {
+	urls := parseStringList(c.QuoteAIURLs)
+	if len(urls) == 0 {
+		urls = c.TextADayURLs()
+	}
+	return urls
+}
+
+func (c Config) WordModels() []string {
+	return c.TextADayModels()
+}
+
+func (c Config) WordURLs() []string {
+	return c.TextADayURLs()
+}
+
 func applyAIEnvironment(cfg *Config) {
 	if strings.TrimSpace(cfg.TextADayAIAPIKey) == "" {
 		cfg.TextADayAIAPIKey = firstEnvironmentValue("TEXTADAY_AI_API_KEY", "TEXT_A_DAY_AI_API_KEY")
 	}
-	if strings.TrimSpace(cfg.TextADayAIModel) == "" {
-		cfg.TextADayAIModel = firstEnvironmentValue("TEXTADAY_AI_MODEL", "TEXT_A_DAY_AI_MODEL")
+	if len(cfg.TextADayAIModels) == 0 {
+		if val := firstEnvironmentValue("TEXTADAY_AI_MODELS", "TEXT_A_DAY_AI_MODELS", "TEXTADAY_AI_MODEL", "TEXT_A_DAY_AI_MODEL"); val != "" {
+			cfg.TextADayAIModels = parseStringList([]string{val})
+		}
 	}
-	if strings.TrimSpace(cfg.TextADayAIURL) == "" {
-		cfg.TextADayAIURL = firstEnvironmentValue("TEXTADAY_AI_URL", "TEXT_A_DAY_AI_URL")
+	if len(cfg.TextADayAIURLs) == 0 {
+		if val := firstEnvironmentValue("TEXTADAY_AI_URLS", "TEXT_A_DAY_AI_URLS", "TEXTADAY_AI_URL", "TEXT_A_DAY_AI_URL"); val != "" {
+			cfg.TextADayAIURLs = parseStringList([]string{val})
+		}
 	}
 	if strings.TrimSpace(cfg.QuoteAIAPIKey) == "" {
 		cfg.QuoteAIAPIKey = firstEnvironmentValue("TEXTADAY_QUOTE_AI_API_KEY", "TEXTADAY_AI_API_KEY", "TEXT_A_DAY_AI_API_KEY")
 	}
-	if strings.TrimSpace(cfg.QuoteAIModel) == "" {
-		cfg.QuoteAIModel = firstEnvironmentValue("TEXTADAY_QUOTE_AI_MODEL", "TEXTADAY_AI_MODEL", "TEXT_A_DAY_AI_MODEL")
+	if len(cfg.QuoteAIModels) == 0 {
+		if val := firstEnvironmentValue("TEXTADAY_QUOTE_AI_MODELS", "TEXTADAY_QUOTE_AI_MODEL"); val != "" {
+			cfg.QuoteAIModels = parseStringList([]string{val})
+		}
 	}
-	if strings.TrimSpace(cfg.QuoteAIURL) == "" {
-		cfg.QuoteAIURL = firstEnvironmentValue("TEXTADAY_QUOTE_AI_URL", "TEXTADAY_AI_URL", "TEXT_A_DAY_AI_URL")
+	if len(cfg.QuoteAIURLs) == 0 {
+		if val := firstEnvironmentValue("TEXTADAY_QUOTE_AI_URLS", "TEXTADAY_QUOTE_AI_URL"); val != "" {
+			cfg.QuoteAIURLs = parseStringList([]string{val})
+		}
 	}
 }
 

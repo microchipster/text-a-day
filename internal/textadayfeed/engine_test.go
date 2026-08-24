@@ -312,3 +312,61 @@ func TestEngineFailsWhenAISummaryFails(t *testing.T) {
 		t.Fatalf("expected failed request to enter backoff, got %d completion calls", completionCalls)
 	}
 }
+
+func TestEngineModelFallbackOnEmptyOrFailure(t *testing.T) {
+	primaryCalled := 0
+	fallbackCalled := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/", "/pilot":
+			_, _ = w.Write([]byte(`<html><body><output><id>demo-1</id><title>Example Title</title><author>Alice</author><resume>First line.</resume><header>Header text.</header><content>Content line.</content></output></body></html>`))
+		case "/api/v1/chat/completions":
+			var req map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode request: %v", err)
+			}
+			model := req["model"]
+			if model == "primary-model" {
+				primaryCalled++
+				// Return empty content (e.g. reasoning exhausted max_tokens)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{"finish_reason": "length", "message": map[string]any{"content": "", "reasoning": "thought..."}}},
+				})
+				return
+			}
+			if model == "fallback-model" {
+				fallbackCalled++
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{"finish_reason": "stop", "message": map[string]any{"content": "Fallback summary."}}},
+				})
+				return
+			}
+			http.Error(w, "unknown model", http.StatusBadRequest)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	engine, err := New(t.TempDir(), server.URL, Options{
+		APIKey:  "test-key",
+		Models:  []string{"primary-model", "fallback-model"},
+		APIURLs: []string{server.URL + "/api/v1"},
+	}, server.Client(), nil)
+	if err != nil {
+		t.Fatalf("new engine: %v", err)
+	}
+	defer engine.Close()
+
+	day := time.Date(2026, 7, 6, 0, 0, 0, 0, time.UTC)
+	result, err := engine.Inspect(context.Background(), day)
+	if err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	if !strings.Contains(result.Messages[4], "Fallback summary.") {
+		t.Fatalf("unexpected summary message: %q", result.Messages[4])
+	}
+	if primaryCalled == 0 || fallbackCalled == 0 {
+		t.Fatalf("expected both primary (%d) and fallback (%d) to be called", primaryCalled, fallbackCalled)
+	}
+}

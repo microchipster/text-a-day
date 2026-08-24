@@ -11,8 +11,8 @@ import (
 func TestSaveLoadPreservesPinnedRoomID(t *testing.T) {
 	cfg := Default()
 	cfg.TextADayAIAPIKey = "test-key"
-	cfg.TextADayAIModel = "test-model"
-	cfg.TextADayAIURL = "https://ai.example.com/v1"
+	cfg.TextADayAIModels = []string{"test-model"}
+	cfg.TextADayAIURLs = []string{"https://ai.example.com/v1"}
 	cfg.Streams[1].Source.Path = "quotes.csv"
 	cfg.Streams[0].Room.RoomID = "!pinned:example.com"
 	path := filepath.Join(t.TempDir(), "textaday.json")
@@ -36,8 +36,8 @@ func TestSaveLoadPreservesPinnedRoomID(t *testing.T) {
 
 func TestLoadUsesProviderNeutralAIEnvironmentWhenConfigIsEmpty(t *testing.T) {
 	t.Setenv("TEXTADAY_AI_API_KEY", "environment-key")
-	t.Setenv("TEXTADAY_AI_MODEL", "environment-model")
-	t.Setenv("TEXTADAY_AI_URL", "https://ai.example.com/v1")
+	t.Setenv("TEXTADAY_AI_MODELS", "environment-model-1, environment-model-2")
+	t.Setenv("TEXTADAY_AI_URLS", "https://ai.example.com/v1")
 	path := filepath.Join(t.TempDir(), "textaday.json")
 	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -47,8 +47,8 @@ func TestLoadUsesProviderNeutralAIEnvironmentWhenConfigIsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.TextADayAIAPIKey != "environment-key" || cfg.TextADayAIModel != "environment-model" || cfg.TextADayAIURL != "https://ai.example.com/v1" {
-		t.Fatalf("AI environment was not applied: key=%q model=%q url=%q", cfg.TextADayAIAPIKey, cfg.TextADayAIModel, cfg.TextADayAIURL)
+	if cfg.TextADayAIAPIKey != "environment-key" || len(cfg.TextADayModels()) != 2 || cfg.TextADayModels()[0] != "environment-model-1" || cfg.TextADayURLs()[0] != "https://ai.example.com/v1" {
+		t.Fatalf("AI environment was not applied: key=%q models=%v urls=%v", cfg.TextADayAIAPIKey, cfg.TextADayModels(), cfg.TextADayURLs())
 	}
 }
 
@@ -93,8 +93,8 @@ func TestValidateAcceptsFullMatrixAdminIDs(t *testing.T) {
 	cfg.MatrixCryptoPickleKey = "pickle-key"
 	cfg.MatrixPublicAdminUserIDs = []string{"@alice:example.com"}
 	cfg.TextADayAIAPIKey = "test-key"
-	cfg.TextADayAIModel = "test-model"
-	cfg.TextADayAIURL = "https://ai.example.com/v1"
+	cfg.TextADayAIModels = []string{"test-model"}
+	cfg.TextADayAIURLs = []string{"https://ai.example.com/v1"}
 
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate full Matrix administrator ID: %v", err)

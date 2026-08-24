@@ -337,9 +337,9 @@ func runTextADay(ctx context.Context, logger *log.Logger, configPath string, arg
 		return err
 	}
 	engine, err := textadayfeed.New(filepath.Join(cfg.DataDir, "text-a-day"), textADayURL(cfg), textadayfeed.Options{
-		APIKey: cfg.TextADayAIAPIKey,
-		Model:  cfg.TextADayAIModel,
-		APIURL: cfg.TextADayAIURL,
+		APIKey:  cfg.TextADayAIAPIKey,
+		Models:  cfg.TextADayModels(),
+		APIURLs: cfg.TextADayURLs(),
 	}, nil, logger)
 	if err != nil {
 		return err

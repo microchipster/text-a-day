@@ -37,20 +37,28 @@ var errAIAPIKeyRequired = errors.New("text-a-day AI API key is required")
 var errAIModelRequired = errors.New("text-a-day AI model is required")
 
 type Options struct {
-	APIKey string
-	Model  string
-	APIURL string
+	APIKey  string
+	Model   string
+	APIURL  string
+	Models  []string
+	APIURLs []string
+}
+
+type AIEndpoint struct {
+	Model string `json:"model"`
+	URL   string `json:"url"`
 }
 
 type Engine struct {
-	cacheDir string
-	db       *sql.DB
-	client   *http.Client
-	baseURL  string
-	logger   *log.Logger
-	apiKey   string
-	model    string
-	apiURL   string
+	cacheDir  string
+	db        *sql.DB
+	client    *http.Client
+	baseURL   string
+	logger    *log.Logger
+	apiKey    string
+	model     string
+	apiURL    string
+	endpoints []AIEndpoint
 }
 
 type CacheRecord struct {
@@ -96,6 +104,39 @@ type cachedRow struct {
 	DocJSON   string
 }
 
+func resolveEndpoints(models []string, urls []string, singleModel, singleURL string) []AIEndpoint {
+	mList := make([]string, 0, len(models)+1)
+	for _, m := range models {
+		if trimmed := strings.TrimSpace(m); trimmed != "" {
+			mList = append(mList, trimmed)
+		}
+	}
+	if len(mList) == 0 && strings.TrimSpace(singleModel) != "" {
+		mList = append(mList, strings.TrimSpace(singleModel))
+	}
+
+	uList := make([]string, 0, len(urls)+1)
+	for _, u := range urls {
+		if trimmed := strings.TrimRight(strings.TrimSpace(u), "/"); trimmed != "" {
+			uList = append(uList, trimmed)
+		}
+	}
+	if len(uList) == 0 && strings.TrimSpace(singleURL) != "" {
+		uList = append(uList, strings.TrimRight(strings.TrimSpace(singleURL), "/"))
+	}
+
+	if len(mList) == 0 || len(uList) == 0 {
+		return nil
+	}
+
+	endpoints := make([]AIEndpoint, 0, len(mList))
+	for i, m := range mList {
+		u := uList[min(i, len(uList)-1)]
+		endpoints = append(endpoints, AIEndpoint{Model: m, URL: u})
+	}
+	return endpoints
+}
+
 func New(cacheDir, baseURL string, opts Options, client *http.Client, logger *log.Logger) (*Engine, error) {
 	if cacheDir == "" {
 		cacheDir = filepath.Join("data", "text-a-day")
@@ -103,7 +144,8 @@ func New(cacheDir, baseURL string, opts Options, client *http.Client, logger *lo
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
-	if strings.TrimSpace(opts.APIKey) != "" && strings.TrimSpace(opts.APIURL) == "" {
+	endpoints := resolveEndpoints(opts.Models, opts.APIURLs, opts.Model, opts.APIURL)
+	if strings.TrimSpace(opts.APIKey) != "" && len(endpoints) == 0 && strings.TrimSpace(opts.APIURL) == "" && len(opts.APIURLs) == 0 {
 		return nil, errors.New("AI API URL is required")
 	}
 	if client == nil {
@@ -151,7 +193,25 @@ func New(cacheDir, baseURL string, opts Options, client *http.Client, logger *lo
 		db.Close()
 		return nil, err
 	}
-	return &Engine{cacheDir: cacheDir, db: db, client: client, baseURL: baseURL, logger: logger, apiKey: strings.TrimSpace(opts.APIKey), model: strings.TrimSpace(opts.Model), apiURL: strings.TrimRight(strings.TrimSpace(opts.APIURL), "/")}, nil
+	var primaryModel, primaryURL string
+	if len(endpoints) > 0 {
+		primaryModel = endpoints[0].Model
+		primaryURL = endpoints[0].URL
+	} else {
+		primaryModel = strings.TrimSpace(opts.Model)
+		primaryURL = strings.TrimRight(strings.TrimSpace(opts.APIURL), "/")
+	}
+	return &Engine{
+		cacheDir:  cacheDir,
+		db:        db,
+		client:    client,
+		baseURL:   baseURL,
+		logger:    logger,
+		apiKey:    strings.TrimSpace(opts.APIKey),
+		model:     primaryModel,
+		apiURL:    primaryURL,
+		endpoints: endpoints,
+	}, nil
 }
 
 func (e *Engine) Close() error {
@@ -173,37 +233,47 @@ func (e *Engine) HealthCheck(ctx context.Context) error {
 	if err := e.requireAIConfig(); err != nil {
 		return err
 	}
-	requestBody := chatCompletionRequest{
-		Model: e.model,
-		Messages: []chatMessage{{
-			Role:    "user",
-			Content: "Reply with OK.",
-		}},
-		MaxTokens: healthCheckMaxTokens,
-	}
-	var response chatCompletionResponse
-	if _, err := e.aiRequestWithCache(ctx, requestBody, &response, false); err != nil {
-		return fmt.Errorf("AI health check failed for model %q: %w", e.model, err)
-	}
-	if len(response.Choices) == 0 {
-		e.logf("AI health check returned no choices model=%q", e.model)
-		return fmt.Errorf("AI health check returned no choices for model %q", e.model)
-	}
-	choice := response.Choices[0]
-	content, err := responseContent(choice.Message)
-	if err != nil {
-		e.logf("AI health check returned invalid content model=%q choices=%d content_bytes=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q error=%v", e.model, len(response.Choices), len(choice.Message.Content), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason, err)
-		return fmt.Errorf("AI health check returned invalid content for model %q: %w", e.model, err)
-	}
-	if strings.TrimSpace(content) == "" {
-		if responseHasReasoning(choice.Message) {
-			e.logf("AI health check accepted reasoning-only response model=%q choices=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q", e.model, len(response.Choices), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason)
-			return nil
+	var lastErr error
+	for _, ep := range e.endpoints {
+		requestBody := chatCompletionRequest{
+			Model: ep.Model,
+			Messages: []chatMessage{{
+				Role:    "user",
+				Content: "Reply with OK.",
+			}},
+			MaxTokens: healthCheckMaxTokens,
 		}
-		e.logf("AI health check returned empty content model=%q choices=%d content_bytes=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q", e.model, len(response.Choices), len(choice.Message.Content), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason)
-		return fmt.Errorf("AI health check returned empty content for model %q", e.model)
+		var response chatCompletionResponse
+		if _, err := e.aiRequestWithEndpoint(ctx, ep.URL, ep.Model, requestBody, &response, false); err != nil {
+			e.logf("AI health check failed model=%q endpoint=%q: %v", ep.Model, ep.URL, err)
+			lastErr = fmt.Errorf("AI health check failed for model %q: %w", ep.Model, err)
+			continue
+		}
+		if len(response.Choices) == 0 {
+			e.logf("AI health check returned no choices model=%q endpoint=%q", ep.Model, ep.URL)
+			lastErr = fmt.Errorf("AI health check returned no choices for model %q", ep.Model)
+			continue
+		}
+		choice := response.Choices[0]
+		content, err := responseContent(choice.Message)
+		if err != nil {
+			e.logf("AI health check returned invalid content model=%q endpoint=%q choices=%d finish_reason=%q error=%v", ep.Model, ep.URL, len(response.Choices), choice.FinishReason, err)
+			lastErr = fmt.Errorf("AI health check returned invalid content for model %q: %w", ep.Model, err)
+			continue
+		}
+		if strings.TrimSpace(content) == "" {
+			if responseHasReasoning(choice.Message) {
+				e.logf("AI health check accepted reasoning-only response model=%q endpoint=%q choices=%d finish_reason=%q", ep.Model, ep.URL, len(response.Choices), choice.FinishReason)
+				return nil
+			}
+			e.logf("AI health check returned empty content model=%q endpoint=%q choices=%d finish_reason=%q", ep.Model, ep.URL, len(response.Choices), choice.FinishReason)
+			lastErr = fmt.Errorf("AI health check returned empty content for model %q", ep.Model)
+			continue
+		}
+		e.logf("Text A Day AI health check passed model=%q endpoint=%q", ep.Model, ep.URL)
+		return nil
 	}
-	return nil
+	return lastErr
 }
 
 func (e *Engine) Load(ctx context.Context, day time.Time) (Document, error) {
@@ -545,11 +615,8 @@ func (e *Engine) requireAIConfig() error {
 	if strings.TrimSpace(e.apiKey) == "" {
 		return errAIAPIKeyRequired
 	}
-	if strings.TrimSpace(e.model) == "" {
+	if len(e.endpoints) == 0 {
 		return errAIModelRequired
-	}
-	if strings.TrimSpace(e.apiURL) == "" {
-		return errors.New("text-a-day AI API URL is required")
 	}
 	return nil
 }
@@ -612,35 +679,54 @@ func responseHasReasoning(msg responseMessage) bool {
 }
 
 func (e *Engine) summarizeViaAI(ctx context.Context, doc Document) (string, error) {
-	requestBody := chatCompletionRequest{
-		Model:     e.model,
-		MaxTokens: 512,
-		Messages: []chatMessage{
-			{Role: "system", Content: "You are a graduate-level English professor writing a short companion note for a daily text. Analyze only the source entry supplied by the user. Never invent or import text, names, scenes, facts, or context from another work. Return one short paragraph of plain text. Explain literary meaning and old-fashioned or poetic language for an educated non-specialist. Preserve intelligence and educational value; clarify and contextualize rather than repeat the source. Include an obvious useful lesson or fact only when directly relevant. Do not use quotation marks, headings, bullets, metadata, or a preamble. Keep it short, lively, and suitable for a large chat room. Never repeat, quote, or restate the instructions or the source entry."},
-			{Role: "user", Content: aiPrompt(doc)},
-		},
+	prompt := aiPrompt(doc)
+	var lastErr error
+	for _, ep := range e.endpoints {
+		requestBody := chatCompletionRequest{
+			Model:     ep.Model,
+			MaxTokens: 1024,
+			Messages: []chatMessage{
+				{Role: "system", Content: "You are a graduate-level English professor writing a short companion note for a daily text. Analyze only the source entry supplied by the user. Never invent or import text, names, scenes, facts, or context from another work. Return one short paragraph of plain text. Explain literary meaning and old-fashioned or poetic language for an educated non-specialist. Preserve intelligence and educational value; clarify and contextualize rather than repeat the source. Include an obvious useful lesson or fact only when directly relevant. Do not use quotation marks, headings, bullets, metadata, or a preamble. Keep it short, lively, and suitable for a large chat room. Never repeat, quote, or restate the instructions or the source entry."},
+				{Role: "user", Content: prompt},
+			},
+		}
+		var response chatCompletionResponse
+		if _, err := e.aiRequestWithEndpoint(ctx, ep.URL, ep.Model, requestBody, &response, true); err != nil {
+			e.logf("textaday: AI summary failed for model %q endpoint %q: %v", ep.Model, ep.URL, err)
+			lastErr = fmt.Errorf("model %s: %w", ep.Model, err)
+			continue
+		}
+		if len(response.Choices) == 0 {
+			e.logf("textaday: AI summary returned no choices for model %q endpoint %q", ep.Model, ep.URL)
+			lastErr = fmt.Errorf("model %s: AI response did not include choices", ep.Model)
+			continue
+		}
+		choice := response.Choices[0]
+		summary, err := responseContent(choice.Message)
+		if err != nil {
+			e.logf("textaday: AI summary returned invalid content for model %q endpoint %q: %v", ep.Model, ep.URL, err)
+			lastErr = fmt.Errorf("model %s: AI response content is invalid: %w", ep.Model, err)
+			continue
+		}
+		summary = strings.TrimSpace(summary)
+		summary = strings.Trim(summary, "\"`")
+		if summary == "" {
+			e.logf("textaday: AI summary returned empty content for model %q endpoint %q (finish_reason=%q, reasoning_bytes=%d)", ep.Model, ep.URL, choice.FinishReason, len(choice.Message.Reasoning)+len(choice.Message.ReasoningContent))
+			lastErr = fmt.Errorf("model %s: AI response was empty", ep.Model)
+			continue
+		}
+		clean := cleanSummary(summary)
+		if strings.TrimSpace(clean) == "" {
+			e.logf("textaday: AI summary contained only prompt/source entry for model %q endpoint %q", ep.Model, ep.URL)
+			lastErr = fmt.Errorf("model %s: AI response contained only the prompt or source entry", ep.Model)
+			continue
+		}
+		return clean, nil
 	}
-	var response chatCompletionResponse
-	if _, err := e.aiRequest(ctx, requestBody, &response); err != nil {
-		return "", fmt.Errorf("model %s: %w", e.model, err)
+	if lastErr == nil {
+		lastErr = errors.New("no AI models configured")
 	}
-	if len(response.Choices) == 0 {
-		return "", fmt.Errorf("model %s: AI response did not include choices", e.model)
-	}
-	summary, err := responseContent(response.Choices[0].Message)
-	if err != nil {
-		return "", fmt.Errorf("model %s: AI response content is invalid: %w", e.model, err)
-	}
-	summary = strings.TrimSpace(summary)
-	summary = strings.Trim(summary, "\"`")
-	if summary == "" {
-		return "", fmt.Errorf("model %s: AI response was empty", e.model)
-	}
-	clean := cleanSummary(summary)
-	if strings.TrimSpace(clean) == "" {
-		return "", fmt.Errorf("model %s: AI response contained only the prompt or source entry", e.model)
-	}
-	return clean, nil
+	return "", lastErr
 }
 
 func cleanSummary(raw string) string {
@@ -686,23 +772,41 @@ func aiPrompt(doc Document) string {
 	return "Write the companion summary for this Text A Day entry. Follow all instructions exactly and use only the source data between the delimiters. Output only the companion summary text, with nothing else.\n\n" + sourceEntryStartMarker + "\n" + string(data) + "\n" + sourceEntryEndMarker
 }
 
+func (e *Engine) primaryURL() string {
+	if len(e.endpoints) > 0 {
+		return e.endpoints[0].URL
+	}
+	return e.apiURL
+}
+
+func (e *Engine) primaryModel() string {
+	if len(e.endpoints) > 0 {
+		return e.endpoints[0].Model
+	}
+	return e.model
+}
+
 func (e *Engine) aiRequest(ctx context.Context, payload any, out any) (*http.Response, error) {
-	return e.aiRequestWithCache(ctx, payload, out, true)
+	return e.aiRequestWithEndpoint(ctx, e.primaryURL(), e.primaryModel(), payload, out, true)
 }
 
 func (e *Engine) aiRequestWithCache(ctx context.Context, payload any, out any, useCache bool) (*http.Response, error) {
+	return e.aiRequestWithEndpoint(ctx, e.primaryURL(), e.primaryModel(), payload, out, useCache)
+}
+
+func (e *Engine) aiRequestWithEndpoint(ctx context.Context, apiURL, modelName string, payload any, out any, useCache bool) (*http.Response, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	requestHash := sha256.Sum256(append([]byte(e.apiURL+"\x00"+e.apiKey+"\x00"), body...))
+	requestHash := sha256.Sum256(append([]byte(apiURL+"\x00"+e.apiKey+"\x00"+modelName+"\x00"), body...))
 	requestKey := fmt.Sprintf("llm:%x", requestHash[:])
-	e.logf("AI request model=%q cache=%t", e.model, useCache)
+	e.logf("AI request model=%q endpoint=%q cache=%t", modelName, apiURL, useCache)
 	if useCache {
 		if blocked, blockErr := e.webRequestBlocked(ctx, requestKey); blockErr != nil {
 			return nil, blockErr
 		} else if blocked {
-			e.logf("AI request blocked by failure backoff model=%q", e.model)
+			e.logf("AI request blocked by failure backoff model=%q endpoint=%q", modelName, apiURL)
 			return nil, errors.New("AI request is in failure backoff")
 		}
 		var cachedResponse string
@@ -710,7 +814,7 @@ func (e *Engine) aiRequestWithCache(ctx context.Context, payload any, out any, u
 			if err := json.Unmarshal([]byte(cachedResponse), out); err != nil {
 				return nil, fmt.Errorf("decode cached AI response: %w", err)
 			}
-			e.logf("AI cache hit model=%q", e.model)
+			e.logf("AI cache hit model=%q endpoint=%q", modelName, apiURL)
 			return nil, nil
 		} else if !errors.Is(cacheErr, sql.ErrNoRows) {
 			return nil, cacheErr
@@ -723,7 +827,7 @@ func (e *Engine) aiRequestWithCache(ctx context.Context, payload any, out any, u
 				return nil, err
 			}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.apiURL+"/chat/completions", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL+"/chat/completions", bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
@@ -733,17 +837,18 @@ func (e *Engine) aiRequestWithCache(ctx context.Context, payload any, out any, u
 		req.Header.Set("X-Title", "textaday")
 		resp, err := e.client.Do(req)
 		if err != nil {
-			e.logf("AI request transport failure model=%q attempt=%d/%d error=%v", e.model, attempt, aiMaxAttempts, err)
+			e.logf("AI request transport failure model=%q endpoint=%q attempt=%d/%d error=%v", modelName, apiURL, attempt, aiMaxAttempts, err)
 			lastErr = err
 			continue
 		}
-		e.logf("AI response model=%q attempt=%d/%d status=%d", e.model, attempt, aiMaxAttempts, resp.StatusCode)
+		e.logf("AI response model=%q endpoint=%q attempt=%d/%d status=%d", modelName, apiURL, attempt, aiMaxAttempts, resp.StatusCode)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			status := resp.StatusCode
-			message, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 			resp.Body.Close()
-			lastErr = fmt.Errorf("AI chat completion: %s: %s", resp.Status, strings.TrimSpace(string(message)))
-			e.logf("AI request HTTP failure model=%q attempt=%d/%d status=%d body_bytes=%d", e.model, attempt, aiMaxAttempts, status, len(message))
+			bodyStr := strings.TrimSpace(string(bodyBytes))
+			lastErr = fmt.Errorf("AI chat completion: %s: %s", resp.Status, bodyStr)
+			e.logf("AI request HTTP failure model=%q endpoint=%q attempt=%d/%d status=%d body=%s", modelName, apiURL, attempt, aiMaxAttempts, status, bodyStr)
 			if readErr != nil {
 				lastErr = fmt.Errorf("%w (reading error body: %v)", lastErr, readErr)
 			}
@@ -769,7 +874,7 @@ func (e *Engine) aiRequestWithCache(ctx context.Context, payload any, out any, u
 				return resp, nil
 			}
 			lastErr = fmt.Errorf("decode AI response: %w", decodeErr)
-			e.logf("AI response decode failure model=%q attempt=%d/%d body_bytes=%d error=%v", e.model, attempt, aiMaxAttempts, len(responseBody), decodeErr)
+			e.logf("AI response decode failure model=%q endpoint=%q attempt=%d/%d status=%d body=%s error=%v", modelName, apiURL, attempt, aiMaxAttempts, resp.StatusCode, strings.TrimSpace(string(responseBody)), decodeErr)
 		} else {
 			lastErr = fmt.Errorf("read AI response: %w", readErr)
 		}
@@ -777,7 +882,7 @@ func (e *Engine) aiRequestWithCache(ctx context.Context, payload any, out any, u
 	if useCache {
 		_ = e.recordWebFailure(ctx, requestKey)
 	}
-	e.logf("AI request failed model=%q attempts=%d error=%v", e.model, aiMaxAttempts, lastErr)
+	e.logf("AI request failed model=%q endpoint=%q attempts=%d error=%v", modelName, apiURL, aiMaxAttempts, lastErr)
 	return nil, lastErr
 }
 

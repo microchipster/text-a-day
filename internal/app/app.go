@@ -85,9 +85,9 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 		return nil, err
 	}
 	textADay, err := textadayfeed.New(filepath.Join(cfg.DataDir, "text-a-day"), textADayURL(cfg), textadayfeed.Options{
-		APIKey: cfg.TextADayAIAPIKey,
-		Model:  cfg.TextADayAIModel,
-		APIURL: cfg.TextADayAIURL,
+		APIKey:  cfg.TextADayAIAPIKey,
+		Models:  cfg.TextADayModels(),
+		APIURLs: cfg.TextADayURLs(),
 	}, nil, logger)
 	if err != nil {
 		return nil, err
@@ -305,7 +305,6 @@ func (s *Service) HealthCheck(ctx context.Context) error {
 			s.logf("Text A Day AI health check failed: %v", err)
 			return err
 		}
-		s.logf("Text A Day AI health check passed model=%q", s.config.TextADayAIModel)
 	}
 	if err := s.quoteJudgeHealthCheck(ctx); err != nil {
 		s.logf("quote judge AI health check failed: %v", err)
@@ -1325,12 +1324,11 @@ func (s *Service) Uninstall(ctx context.Context) error {
 	s.config.MatrixUserID = ""
 	s.config.MatrixCryptoPickleKey = ""
 	s.config.TextADayAIAPIKey = ""
-	s.config.TextADayAIModel = ""
+	s.config.TextADayAIModels = nil
+	s.config.TextADayAIURLs = nil
 	s.config.QuoteAIAPIKey = ""
-	s.config.QuoteAIModel = ""
-	s.config.QuoteAIFallback = ""
-	s.config.TextADayAIURL = ""
-	s.config.QuoteAIURL = ""
+	s.config.QuoteAIModels = nil
+	s.config.QuoteAIURLs = nil
 	s.config.Streams = nil
 	if err := s.saveConfig(); err != nil {
 		return err

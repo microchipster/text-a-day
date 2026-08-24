@@ -28,6 +28,13 @@ func (s *Service) isWordSource(spec model.StreamSpec) bool {
 	}
 }
 
+func (s *Service) wordBoostEndpoints() (string, []aiEndpoint) {
+	apiKey := strings.TrimSpace(s.config.TextADayAIAPIKey)
+	models := s.config.WordModels()
+	urls := s.config.WordURLs()
+	return apiKey, resolveAIEndpoints(models, urls)
+}
+
 func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec, candidate model.Candidate) (model.Candidate, bool, error) {
 	if sentence := strings.TrimSpace(candidate.Metadata["sentence"]); sentence != "" {
 		s.logf("word sentence boost skipped word=%q using deterministic sentence", candidate.Title)
@@ -54,48 +61,48 @@ func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec,
 			return boosted, true, nil
 		}
 	}
-	apiKey := strings.TrimSpace(s.config.TextADayAIAPIKey)
+	apiKey, endpoints := s.wordBoostEndpoints()
 	if apiKey == "" {
 		return candidate, false, nil
 	}
-	baseURL := strings.TrimSpace(s.config.TextADayAIURL)
-	if baseURL == "" {
-		err := errors.New("word AI API URL is required")
+	if len(endpoints) == 0 {
+		err := errors.New("word AI configuration is missing endpoints")
 		s.logf("word sentence boost failed word=%q error=%v", candidate.Title, err)
 		return candidate, false, err
 	}
-	modelName := strings.TrimSpace(s.config.TextADayAIModel)
-	if modelName == "" {
-		err := errors.New("word AI model is required")
-		s.logf("word sentence boost failed word=%q error=%v", candidate.Title, err)
-		return candidate, false, err
-	}
-	s.logf("word sentence boost requesting enhancement for %q model=%q", candidate.Title, modelName)
-	start := time.Now()
-	result, err := s.requestWordSentence(ctx, apiKey, baseURL, modelName, wordBoostPrompt(spec, candidate))
-	if err != nil {
-		s.logf("word sentence boost failed word=%q model=%q in %v error=%v", candidate.Title, modelName, time.Since(start), err)
-		return candidate, false, err
-	}
-	if result.Sentence == "" {
-		err := errors.New("empty word sentence boost")
-		s.logf("word sentence boost failed word=%q model=%q in %v error=%v", candidate.Title, modelName, time.Since(start), err)
-		return candidate, false, err
-	}
-	boosted := applyWordSentenceBoost(candidate, result.Sentence)
-	boosted.Metadata = cloneMetadata(boosted.Metadata)
-	if strings.TrimSpace(boosted.Metadata["pronunciation"]) == "" {
-		if pronunciation := normalizeBoostedPronunciation(result.Pronunciation); pronunciation != "" {
-			boosted.Metadata["pronunciation"] = pronunciation
+	prompt := wordBoostPrompt(spec, candidate)
+	var lastErr error
+	for _, ep := range endpoints {
+		s.logf("word sentence boost requesting enhancement for %q model=%q endpoint=%q", candidate.Title, ep.Model, ep.APIURL)
+		start := time.Now()
+		result, err := s.requestWordSentence(ctx, apiKey, ep.APIURL, ep.Model, prompt)
+		if err != nil {
+			s.logf("word sentence boost failed word=%q model=%q endpoint=%q in %v error=%v", candidate.Title, ep.Model, ep.APIURL, time.Since(start), err)
+			lastErr = fmt.Errorf("model %s on %s: %w", ep.Model, ep.APIURL, err)
+			continue
 		}
-	}
-	if strings.TrimSpace(boosted.Metadata["rhymes"]) == "" {
-		if rhymes := compactWordList(strings.Join(vetRhymeList(result.Rhymes), ", "), 8, 180); rhymes != "" {
-			boosted.Metadata["rhymes"] = rhymes
+		if result.Sentence == "" {
+			err := errors.New("empty word sentence boost")
+			s.logf("word sentence boost failed word=%q model=%q endpoint=%q in %v error=%v", candidate.Title, ep.Model, ep.APIURL, time.Since(start), err)
+			lastErr = fmt.Errorf("model %s on %s: %w", ep.Model, ep.APIURL, err)
+			continue
 		}
+		boosted := applyWordSentenceBoost(candidate, result.Sentence)
+		boosted.Metadata = cloneMetadata(boosted.Metadata)
+		if strings.TrimSpace(boosted.Metadata["pronunciation"]) == "" {
+			if pronunciation := normalizeBoostedPronunciation(result.Pronunciation); pronunciation != "" {
+				boosted.Metadata["pronunciation"] = pronunciation
+			}
+		}
+		if strings.TrimSpace(boosted.Metadata["rhymes"]) == "" {
+			if rhymes := compactWordList(strings.Join(vetRhymeList(result.Rhymes), ", "), 8, 180); rhymes != "" {
+				boosted.Metadata["rhymes"] = rhymes
+			}
+		}
+		s.logf("word sentence boost completed for %q in %v (model=%s, pronunciation=%s, rhymes=%d)", candidate.Title, time.Since(start), ep.Model, boosted.Metadata["pronunciation"], len(vetRhymeList(result.Rhymes)))
+		return boosted, true, nil
 	}
-	s.logf("word sentence boost completed for %q in %v (pronunciation=%s, rhymes=%d)", candidate.Title, time.Since(start), boosted.Metadata["pronunciation"], len(vetRhymeList(result.Rhymes)))
-	return boosted, true, nil
+	return candidate, false, lastErr
 }
 
 type wordBoostResult struct {
@@ -132,7 +139,7 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 		Model:       modelName,
 		Temperature: 0.6,
 		TopP:        1,
-		MaxTokens:   512,
+		MaxTokens:   1024,
 		Messages: []chatMessage{
 			{Role: "system", Content: "You improve vocabulary example sentences and missing word metadata. Return JSON only. The response always contains a \"sentence\" (one polished example sentence). If the prompt provides a pronunciation or rhymes, copy them into the JSON unchanged; if either is absent from the prompt, add it: \"pronunciation\" as standard IPA in slashes (e.g. \"/feɪn/\"), and \"rhymes\" as 4-8 real, plain, common rhyming words. Keep the sentence faithful, vivid, and natural. If unsure, lightly polish the existing sentence rather than changing the meaning."},
 			{Role: "user", Content: prompt},
@@ -149,28 +156,33 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 			case <-timer.C:
 			}
 		}
-		s.logf("word sentence boost request model=%q attempt=%d/%d", modelName, attempt, wordBoostMaxAttempts)
+		s.logf("word sentence boost request model=%q endpoint=%q attempt=%d/%d", modelName, baseURL, attempt, wordBoostMaxAttempts)
 		var response chatCompletionResponse
 		if err := s.chatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
 			lastErr = err
-			s.logf("word sentence boost request failed model=%q attempt=%d/%d error=%v", modelName, attempt, wordBoostMaxAttempts, err)
+			s.logf("word sentence boost request failed model=%q endpoint=%q attempt=%d/%d error=%v", modelName, baseURL, attempt, wordBoostMaxAttempts, err)
 			continue
 		}
 		if len(response.Choices) == 0 {
 			lastErr = errors.New("AI response did not include choices")
-			s.logf("word sentence boost response empty model=%q attempt=%d/%d choices=0", modelName, attempt, wordBoostMaxAttempts)
+			s.logf("word sentence boost response empty model=%q endpoint=%q attempt=%d/%d choices=0", modelName, baseURL, attempt, wordBoostMaxAttempts)
 			continue
 		}
 		content, contentErr := chatResponseContent(response.Choices[0].Message)
 		if contentErr != nil {
 			lastErr = contentErr
-			s.logf("word sentence boost response invalid model=%q attempt=%d/%d error=%v", modelName, attempt, wordBoostMaxAttempts, contentErr)
+			s.logf("word sentence boost response invalid model=%q endpoint=%q attempt=%d/%d error=%v", modelName, baseURL, attempt, wordBoostMaxAttempts, contentErr)
+			continue
+		}
+		if strings.TrimSpace(content) == "" {
+			lastErr = errors.New("AI response was empty")
+			s.logf("word sentence boost response empty content model=%q endpoint=%q attempt=%d/%d finish_reason=%q", modelName, baseURL, attempt, wordBoostMaxAttempts, response.Choices[0].FinishReason)
 			continue
 		}
 		result, err := decodeWordBoost(content)
 		if err != nil {
 			lastErr = err
-			s.logf("word sentence boost response invalid model=%q attempt=%d/%d content_bytes=%d error=%v", modelName, attempt, wordBoostMaxAttempts, len(content), err)
+			s.logf("word sentence boost response invalid model=%q endpoint=%q attempt=%d/%d content_bytes=%d error=%v", modelName, baseURL, attempt, wordBoostMaxAttempts, len(content), err)
 			continue
 		}
 		data, err := json.Marshal(result)
@@ -187,7 +199,7 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 	}
 	_ = s.cacheRequestFailure(key, cacheNow())
 	finalErr := fmt.Errorf("word sentence boost failed after %d attempts: %w", wordBoostMaxAttempts, lastErr)
-	s.logf("word sentence boost hard failure model=%q attempts=%d error=%v", modelName, wordBoostMaxAttempts, finalErr)
+	s.logf("word sentence boost hard failure model=%q endpoint=%q attempts=%d error=%v", modelName, baseURL, wordBoostMaxAttempts, finalErr)
 	return wordBoostResult{}, finalErr
 }
 

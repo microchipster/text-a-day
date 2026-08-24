@@ -68,6 +68,44 @@ func chatResponseContent(msg responseMessage) (string, error) {
 	return "", errors.New("unsupported message content format")
 }
 
+type aiEndpoint struct {
+	Model  string
+	APIURL string
+}
+
+func resolveAIEndpoints(models []string, urls []string) []aiEndpoint {
+	if len(models) == 0 && len(urls) == 0 {
+		return nil
+	}
+	resolvedURLs := urls
+	if len(resolvedURLs) == 0 {
+		resolvedURLs = []string{"https://openrouter.ai/api/v1"}
+	}
+	resolvedModels := models
+	if len(resolvedModels) == 0 {
+		resolvedModels = []string{"~deepseek/deepseek-v4-flash-latest"}
+	}
+	maxLen := len(resolvedModels)
+	if len(resolvedURLs) > maxLen {
+		maxLen = len(resolvedURLs)
+	}
+	endpoints := make([]aiEndpoint, 0, maxLen)
+	for i := 0; i < maxLen; i++ {
+		model := resolvedModels[len(resolvedModels)-1]
+		if i < len(resolvedModels) {
+			model = resolvedModels[i]
+		}
+		apiURL := resolvedURLs[len(resolvedURLs)-1]
+		if i < len(resolvedURLs) {
+			apiURL = resolvedURLs[i]
+		}
+		if model != "" && apiURL != "" {
+			endpoints = append(endpoints, aiEndpoint{Model: model, APIURL: apiURL})
+		}
+	}
+	return endpoints
+}
+
 func (s *Service) isQuoteSource(spec model.StreamSpec) bool {
 	switch normalizeKind(spec.Source.Kind) {
 	case "quote_csv", "quote", "quote_text", "quote_plaintext":
@@ -78,98 +116,89 @@ func (s *Service) isQuoteSource(spec model.StreamSpec) bool {
 }
 
 func (s *Service) shouldSkipQuoteCandidate(ctx context.Context, spec model.StreamSpec, candidate model.Candidate) (bool, string, bool, error) {
-	apiKey, baseURL, models := s.quoteJudgeSettings()
+	apiKey, endpoints := s.quoteJudgeEndpoints()
 	if apiKey == "" {
 		return false, "", false, nil
 	}
-	if strings.TrimSpace(baseURL) == "" {
-		return false, "", false, errors.New("quote judge AI API URL is required")
-	}
-	if len(models) == 0 {
-		return false, "", false, errors.New("quote judge AI model is required")
+	if len(endpoints) == 0 {
+		return false, "", false, errors.New("quote judge AI configuration is missing endpoints")
 	}
 	prompt := quoteJudgePrompt(spec, candidate)
 	var lastErr error
-	for _, modelName := range models {
-		s.logger.Printf("quote judge: evaluating candidate %s (%q by %q) with model %s", candidate.ItemID, candidate.Title, candidate.Metadata["author"], modelName)
+	for _, ep := range endpoints {
+		s.logger.Printf("quote judge: evaluating candidate %s (%q by %q) with model %s on %s", candidate.ItemID, candidate.Title, candidate.Metadata["author"], ep.Model, ep.APIURL)
 		start := time.Now()
-		decision, err := s.requestQuoteDecision(ctx, apiKey, baseURL, modelName, prompt)
+		decision, err := s.requestQuoteDecision(ctx, apiKey, ep.APIURL, ep.Model, prompt)
 		if err != nil {
-			s.logger.Printf("quote judge: model %s evaluation failed in %v: %v", modelName, time.Since(start), err)
-			lastErr = fmt.Errorf("model %s: %w", modelName, err)
+			s.logger.Printf("quote judge: model %s on %s evaluation failed in %v: %v", ep.Model, ep.APIURL, time.Since(start), err)
+			lastErr = fmt.Errorf("model %s on %s: %w", ep.Model, ep.APIURL, err)
 			continue
 		}
-		s.logger.Printf("quote judge: model %s decided approve=%t in %v (reason=%q)", modelName, decision.Approve, time.Since(start), decision.Reason)
+		s.logger.Printf("quote judge: model %s on %s decided approve=%t in %v (reason=%q)", ep.Model, ep.APIURL, decision.Approve, time.Since(start), decision.Reason)
 		return !decision.Approve, decision.Reason, true, nil
 	}
 	return false, "", false, lastErr
 }
 
-func (s *Service) quoteJudgeSettings() (string, string, []string) {
+func (s *Service) quoteJudgeEndpoints() (string, []aiEndpoint) {
 	apiKey := strings.TrimSpace(s.config.QuoteAIAPIKey)
 	if apiKey == "" {
 		apiKey = strings.TrimSpace(s.config.TextADayAIAPIKey)
 	}
-	baseURL := strings.TrimSpace(s.config.QuoteAIURL)
-	if baseURL == "" {
-		baseURL = strings.TrimSpace(s.config.TextADayAIURL)
-	}
-	model := strings.TrimSpace(s.config.QuoteAIModel)
-	if model == "" {
-		model = strings.TrimSpace(s.config.TextADayAIModel)
-	}
-	models := []string{}
-	if model != "" {
-		models = append(models, model)
-	}
-	fallback := strings.TrimSpace(s.config.QuoteAIFallback)
-	if fallback != "" && (len(models) == 0 || fallback != models[0]) {
-		models = append(models, fallback)
-	}
-	return apiKey, baseURL, models
+	models := s.config.QuoteModels()
+	urls := s.config.QuoteURLs()
+	return apiKey, resolveAIEndpoints(models, urls)
 }
 
 func (s *Service) quoteJudgeHealthCheck(ctx context.Context) error {
-	apiKey, baseURL, models := s.quoteJudgeSettings()
+	apiKey, endpoints := s.quoteJudgeEndpoints()
 	if apiKey == "" {
 		return nil
 	}
-	if strings.TrimSpace(baseURL) == "" {
-		return errors.New("quote judge AI API URL is required")
+	if len(endpoints) == 0 {
+		return errors.New("quote judge AI configuration is missing endpoints")
 	}
-	if len(models) == 0 {
-		return errors.New("quote judge AI model is required")
-	}
-	requestBody := chatCompletionRequest{
-		Model: models[0],
-		Messages: []chatMessage{{
-			Role:    "user",
-			Content: "Reply with OK.",
-		}},
-		MaxTokens: quoteJudgeHealthMaxTokens,
-	}
-	var response chatCompletionResponse
-	if err := s.chatCompletion(ctx, apiKey, baseURL, requestBody, &response); err != nil {
-		return fmt.Errorf("AI quote judge health check failed for model %q: %w", models[0], err)
-	}
-	if len(response.Choices) == 0 {
-		return fmt.Errorf("AI quote judge health check returned no choices for model %q", models[0])
-	}
-	choice := response.Choices[0]
-	content, err := chatResponseContent(choice.Message)
-	if err != nil {
-		s.logf("AI quote judge health check returned invalid content model=%q choices=%d content_bytes=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q error=%v", models[0], len(response.Choices), len(choice.Message.Content), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason, err)
-		return fmt.Errorf("AI quote judge health check returned invalid content for model %q: %w", models[0], err)
-	}
-	if strings.TrimSpace(content) == "" {
-		if chatResponseHasReasoning(choice.Message) {
-			s.logf("AI quote judge health check accepted reasoning-only response model=%q choices=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q", models[0], len(response.Choices), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason)
-			return nil
+	var lastErr error
+	for _, ep := range endpoints {
+		requestBody := chatCompletionRequest{
+			Model: ep.Model,
+			Messages: []chatMessage{{
+				Role:    "user",
+				Content: "Reply with OK.",
+			}},
+			MaxTokens: quoteJudgeHealthMaxTokens,
 		}
-		s.logf("AI quote judge health check returned empty content model=%q choices=%d content_bytes=%d reasoning_bytes=%d reasoning_content_bytes=%d finish_reason=%q", models[0], len(response.Choices), len(choice.Message.Content), len(choice.Message.Reasoning), len(choice.Message.ReasoningContent), choice.FinishReason)
-		return fmt.Errorf("AI quote judge health check returned empty content for model %q", models[0])
+		var response chatCompletionResponse
+		if err := s.chatCompletion(ctx, apiKey, ep.APIURL, requestBody, &response); err != nil {
+			lastErr = fmt.Errorf("AI quote judge health check failed for model %q on %s: %w", ep.Model, ep.APIURL, err)
+			s.logf("AI quote judge health check endpoint failed model=%q endpoint=%q error=%v", ep.Model, ep.APIURL, err)
+			continue
+		}
+		if len(response.Choices) == 0 {
+			lastErr = fmt.Errorf("AI quote judge health check returned no choices for model %q on %s", ep.Model, ep.APIURL)
+			s.logf("AI quote judge health check endpoint failed model=%q endpoint=%q error=no choices", ep.Model, ep.APIURL)
+			continue
+		}
+		choice := response.Choices[0]
+		content, err := chatResponseContent(choice.Message)
+		if err != nil {
+			s.logf("AI quote judge health check returned invalid content model=%q endpoint=%q choices=%d error=%v", ep.Model, ep.APIURL, len(response.Choices), err)
+			lastErr = fmt.Errorf("AI quote judge health check returned invalid content for model %q on %s: %w", ep.Model, ep.APIURL, err)
+			continue
+		}
+		if strings.TrimSpace(content) == "" {
+			if chatResponseHasReasoning(choice.Message) {
+				s.logf("AI quote judge health check accepted reasoning-only response model=%q endpoint=%q choices=%d", ep.Model, ep.APIURL, len(response.Choices))
+				return nil
+			}
+			s.logf("AI quote judge health check returned empty content model=%q endpoint=%q choices=%d finish_reason=%q", ep.Model, ep.APIURL, len(response.Choices), choice.FinishReason)
+			lastErr = fmt.Errorf("AI quote judge health check returned empty content for model %q on %s", ep.Model, ep.APIURL)
+			continue
+		}
+		s.logf("AI quote judge health check passed model=%q endpoint=%q", ep.Model, ep.APIURL)
+		return nil
 	}
-	return nil
+	return lastErr
 }
 
 func chatResponseHasReasoning(msg responseMessage) bool {
@@ -195,7 +224,7 @@ func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, mod
 		Model:       modelName,
 		Temperature: 0,
 		TopP:        1,
-		MaxTokens:   120,
+		MaxTokens:   512,
 		Messages: []chatMessage{
 			{Role: "system", Content: "You judge whether text is a self-contained quote of the day. Reject narrative excerpts, scene setting, plot exposition, erotic/sexual passages, crude or vulgar language, graphic trauma/substance abuse depictions, personal grievances/diary entries, dialogue fragments, and book/chapter excerpts even when attribution is present. Approve unusual but self-contained philosophical, literary, or insightful thoughts. Reply with JSON only: {\"approve\":true|false,\"reason\":\"short reason\"}. If genuinely unsure, approve."},
 			{Role: "user", Content: prompt},
@@ -212,6 +241,9 @@ func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, mod
 			lastErr = errors.New("AI response did not include choices")
 		} else if content, contentErr := chatResponseContent(response.Choices[0].Message); contentErr != nil {
 			lastErr = contentErr
+		} else if strings.TrimSpace(content) == "" {
+			lastErr = errors.New("AI response content was empty")
+			s.logf("quote judge: model %s attempt %d returned empty content finish_reason=%q", modelName, attempt, response.Choices[0].FinishReason)
 		} else if decision, err := decodeQuoteDecision(content); err == nil {
 			data, marshalErr := json.Marshal(decision)
 			if marshalErr != nil {
@@ -223,6 +255,7 @@ func (s *Service) requestQuoteDecision(ctx context.Context, apiKey, baseURL, mod
 			return decision, nil
 		} else {
 			lastErr = err
+			s.logf("quote judge: decode decision failed model=%q content=%q error=%v", modelName, content, err)
 		}
 		if attempt < quoteJudgeMaxAttempts {
 			if err := waitForQuoteJudgeRetry(ctx, attempt+1); err != nil {
@@ -267,10 +300,10 @@ func (s *Service) chatCompletion(ctx context.Context, apiKey, baseURL string, pa
 		s.logf("AI chat completion response model=%q endpoint=%q attempt=%d/%d status=%d", requestModel(payload), strings.TrimRight(baseURL, "/"), attempt, quoteJudgeMaxAttempts, response.StatusCode)
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			status := response.StatusCode
-			message, readErr := io.ReadAll(io.LimitReader(response.Body, 4096))
+			message, readErr := io.ReadAll(io.LimitReader(response.Body, 65536))
 			response.Body.Close()
 			lastErr = fmt.Errorf("AI chat completion: %s: %s", response.Status, strings.TrimSpace(string(message)))
-			s.logf("AI chat completion HTTP failure model=%q attempt=%d/%d status=%d body_bytes=%d", requestModel(payload), attempt, quoteJudgeMaxAttempts, status, len(message))
+			s.logf("AI chat completion HTTP failure model=%q endpoint=%q attempt=%d/%d status=%d body=%s", requestModel(payload), strings.TrimRight(baseURL, "/"), attempt, quoteJudgeMaxAttempts, status, strings.TrimSpace(string(message)))
 			if readErr != nil {
 				lastErr = fmt.Errorf("%w (reading error body: %v)", lastErr, readErr)
 			}
@@ -279,13 +312,19 @@ func (s *Service) chatCompletion(ctx context.Context, apiKey, baseURL string, pa
 			}
 			continue
 		}
-		decodeErr := json.NewDecoder(response.Body).Decode(out)
+		rawBody, readErr := io.ReadAll(io.LimitReader(response.Body, 1048576))
 		response.Body.Close()
+		if readErr != nil {
+			lastErr = fmt.Errorf("read AI response body: %w", readErr)
+			s.logf("AI chat completion read failure model=%q endpoint=%q attempt=%d/%d error=%v", requestModel(payload), strings.TrimRight(baseURL, "/"), attempt, quoteJudgeMaxAttempts, readErr)
+			continue
+		}
+		decodeErr := json.Unmarshal(rawBody, out)
 		if decodeErr == nil {
 			return nil
 		}
 		lastErr = fmt.Errorf("decode AI response: %w", decodeErr)
-		s.logf("AI chat completion decode failure model=%q attempt=%d/%d error=%v", requestModel(payload), attempt, quoteJudgeMaxAttempts, decodeErr)
+		s.logf("AI chat completion decode failure model=%q endpoint=%q attempt=%d/%d error=%v body=%s", requestModel(payload), strings.TrimRight(baseURL, "/"), attempt, quoteJudgeMaxAttempts, decodeErr, strings.TrimSpace(string(rawBody)))
 	}
 	s.logf("AI chat completion failed model=%q attempts=%d error=%v", requestModel(payload), quoteJudgeMaxAttempts, lastErr)
 	return lastErr
