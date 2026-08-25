@@ -1117,3 +1117,47 @@ func TestMatrixPosterRestoresAdminDMWhenRecoveryFails(t *testing.T) {
 		t.Fatal("failed recovery remained marked")
 	}
 }
+
+func TestMatrixPosterRetriesOnTransientHTTP502(t *testing.T) {
+	var attempts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
+			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/_matrix/client/v3/directory/room/"):
+			attempts++
+			if attempts < 3 {
+				w.WriteHeader(http.StatusBadGateway)
+				_ = json.NewEncoder(w).Encode(map[string]string{"errcode": "M_BAD_GATEWAY", "error": "gateway timeout/bad gateway"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!room:example.com"})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/state/m.room.canonical_alias"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$alias_event"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.power_levels"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"users": map[string]int{"@bot:example.com": 100}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poster, err := NewMatrixPoster(context.Background(), server.URL, "token", "@bot:example.com", "pickle-key", "textaday-management", filepath.Join(t.TempDir(), "data"), nil)
+	if err != nil {
+		t.Fatalf("new poster: %v", err)
+	}
+	poster.client.Client = server.Client()
+	poster.client.DefaultHTTPBackoff = 10 * time.Millisecond
+
+	if poster.client.DefaultHTTPRetries != 4 {
+		t.Fatalf("expected DefaultHTTPRetries 4, got %d", poster.client.DefaultHTTPRetries)
+	}
+
+	alias := id.RoomAlias("#text-a-day:example.com")
+	if err := poster.reconcilePublicRoom(context.Background(), "!room:example.com", alias); err != nil {
+		t.Fatalf("expected reconcilePublicRoom to succeed after retry, got: %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("expected 3 attempts (2 transient 502s + 1 success), got %d", attempts)
+	}
+}

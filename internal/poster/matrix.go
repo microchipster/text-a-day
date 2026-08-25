@@ -93,6 +93,9 @@ func NewMatrixPoster(ctx context.Context, homeserver, accessToken, userID, pickl
 	if err != nil {
 		return nil, err
 	}
+	client.DefaultHTTPRetries = 4
+	client.DefaultHTTPBackoff = 2 * time.Second
+	client.MaxHTTPBackoff = 30 * time.Second
 
 	if client.Syncer == nil {
 		client.Syncer = mautrix.NewDefaultSyncer()
