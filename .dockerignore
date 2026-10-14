@@ -4,3 +4,5 @@ logs/
 todo.md
 backlog-methodology.md
 *.md
+data/
+.git
