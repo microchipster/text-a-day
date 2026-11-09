@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Slavi Pantaleev
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 # -- Build textaday (with Go) --
 FROM golang:1.26-alpine3.23 AS go-builder
 RUN apk add --no-cache git ca-certificates build-base olm-dev zlib-dev
