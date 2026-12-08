@@ -7,6 +7,7 @@ package feeds
 import (
 	"context"
 	"database/sql"
+	"encoding/csv"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,13 +34,22 @@ func TestWordEnrichmentJSONPreservesPronunciationAndPartOfSpeech(t *testing.T) {
 }
 
 func TestCorpusSourceSkipsKnownVocabWords(t *testing.T) {
-	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join("..", "..", "fixtures", "vocab.csv"), KnownWordsPath: filepath.Join("..", "..", "fixtures", "known_words.txt")}}
+	dir := t.TempDir()
+	corpus := filepath.Join(dir, "vocab.csv")
+	known := filepath.Join(dir, "known_words.txt")
+	if err := os.WriteFile(corpus, []byte("1,serendipity,a happy accident,The find felt serendipitous.\n2,the,definite article,The word.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(known, []byte("the\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus, KnownWordsPath: known}}
 	candidates, _, err := source.Candidates(context.Background(), model.StreamState{})
 	if err != nil {
 		t.Fatalf("candidates: %v", err)
 	}
-	if len(candidates) != 2 {
-		t.Fatalf("expected 2 candidates, got %d", len(candidates))
+	if len(candidates) != 1 || candidates[0].Title != "serendipity" {
+		t.Fatalf("expected only serendipity, got %+v", candidates)
 	}
 }
 
@@ -371,8 +381,8 @@ func TestWordNetSQLiteStemsTableEnrichment(t *testing.T) {
 	for _, statement := range []string{
 		`create table dictionary(word text, part_of_speech text, definition text)`,
 		`create table stems(word text, google_ngram_frequency integer)`,
-		`insert into dictionary(word, part_of_speech, definition) values ('foehn', 'n', 'a warm dry wind'), ('max weber', 'n', 'German sociologist (1864-1920)'), ('obscure_word', 'n', 'rare word')`,
-		`insert into stems(word, google_ngram_frequency) values ('foehn', 5000), ('max weber', 0), ('obscure_word', 0)`,
+		`insert into dictionary(word, part_of_speech, definition) values ('foehn', 'n', 'a warm dry wind'), ('max weber', 'n', 'German sociologist (1864-1920)'), ('obscureword', 'n', 'rare word')`,
+		`insert into stems(word, google_ngram_frequency) values ('foehn', 5000), ('max weber', 0), ('obscureword', 0)`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
@@ -385,14 +395,14 @@ func TestWordNetSQLiteStemsTableEnrichment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load enrichment: %v", err)
 	}
-	if _, ok := enrichment["foehn"]; !ok {
-		t.Fatal("expected foehn in enrichment")
+	if entry, ok := enrichment["foehn"]; !ok || entry.Frequency != 5000 {
+		t.Fatalf("expected foehn with frequency 5000, got %#v", entry)
 	}
 	if _, ok := enrichment["max weber"]; ok {
 		t.Fatal("expected max weber to be excluded from enrichment")
 	}
-	if _, ok := enrichment["obscure_word"]; ok {
-		t.Fatal("expected zero-frequency stem to be excluded from enrichment")
+	if entry, ok := enrichment["obscureword"]; !ok || entry.Frequency != 0 {
+		t.Fatalf("expected zero-frequency word retained with frequency 0, got %#v", entry)
 	}
 }
 
@@ -428,4 +438,131 @@ func TestLocalPoetAssistantDatabaseEnrichesAmeliorate(t *testing.T) {
 		}
 	}
 	t.Fatal("local vocabulary fixture did not contain ameliorate")
+}
+
+func TestCorpusSourceDisablesDictionaryFallback(t *testing.T) {
+	dir := t.TempDir()
+	corpus := filepath.Join(dir, "vocab.csv")
+	if err := os.WriteFile(corpus, []byte("1,serendipity,a happy accident,The find felt serendipitous.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dictionary := filepath.Join(dir, "wordnet.json")
+	if err := os.WriteFile(dictionary, []byte(`{"ephemeral":{"definition":"lasting for a short time"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus, DictionaryPath: dictionary, DisableDictionaryFallback: true}}
+	items, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Title != "serendipity" {
+		t.Fatalf("expected curated word only, got %+v", items)
+	}
+}
+
+func TestCorpusSourceFiltersDictionaryByNgramFrequency(t *testing.T) {
+	dir := t.TempDir()
+	corpus := filepath.Join(dir, "vocab.csv")
+	if err := os.WriteFile(corpus, []byte("1,serendipity,a happy accident,The find felt serendipitous.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "dictionary.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`create table dictionary(word text, part_of_speech text, definition text)`,
+		`create table stems(word text, google_ngram_frequency integer)`,
+		`insert into dictionary(word, part_of_speech, definition) values ('commonword', 'n', 'a word that is far too common for this stream'), ('rareword', 'n', 'a word that is far too obscure for this stream'), ('goodword', 'n', 'a word chosen for testing the useful frequency band')`,
+		`insert into stems(word, google_ngram_frequency) values ('commonword', 1000000), ('rareword', 10), ('goodword', 5000)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus, DictionaryPath: dbPath, MinWordFrequency: 500, MaxWordFrequency: 50000}}
+	items, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected curated word plus one in-band dictionary word, got %+v", items)
+	}
+	if items[1].Title != "goodword" || items[1].Frequency != 5000 {
+		t.Fatalf("expected goodword at frequency 5000, got %+v", items[1])
+	}
+}
+
+func TestVocabularyWeightUsesNgramInsteadOfLocalHistogram(t *testing.T) {
+	candidate := model.Candidate{Title: "serendipity", Frequency: 5000, Metadata: map[string]string{"definition": "a happy accident"}}
+	withoutHistogram := vocabularyWeight(candidate, nil, 1)
+	withBadHistogram := vocabularyWeight(candidate, map[string]float64{"serendipity": 100000000}, 1)
+	if withoutHistogram != withBadHistogram {
+		t.Fatalf("ngram frequency should override local histogram: %v vs %v", withoutHistogram, withBadHistogram)
+	}
+}
+
+func TestEncyclopedicDictionaryDefinitionsRejected(t *testing.T) {
+	for _, def := range []string{
+		"an American operation in World War I (1918); American troops under Pershing drove back the German armies",
+		"a city in western Germany near the Dutch and Belgian borders",
+		"a genus of tropical American herbs",
+	} {
+		if isAcceptableDictionaryDefinition(def) {
+			t.Fatalf("expected encyclopedic definition to be rejected: %q", def)
+		}
+	}
+	if !isAcceptableDictionaryDefinition("a feeling of deep contentment and calm") {
+		t.Fatal("expected ordinary definition to be accepted")
+	}
+}
+
+func TestCuratedVocabFixtureQuality(t *testing.T) {
+	corpusPath := filepath.Join("..", "..", "fixtures", "vocab.csv")
+	knownPath := filepath.Join("..", "..", "fixtures", "known_words.txt")
+	knownData, err := os.ReadFile(knownPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := map[string]struct{}{}
+	for _, line := range strings.Split(string(knownData), "\n") {
+		if word := normalizeWord(line); word != "" {
+			known[word] = struct{}{}
+		}
+	}
+	data, err := os.ReadFile(corpusPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := csv.NewReader(strings.NewReader(string(data))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) < 100 {
+		t.Fatalf("curated fixture too small: %d rows", len(records))
+	}
+	seen := map[string]struct{}{}
+	for i, record := range records {
+		if len(record) < 4 {
+			t.Fatalf("row %d has too few fields: %#v", i+1, record)
+		}
+		word := normalizeWord(record[1])
+		if !isAcceptableWordShape(word) {
+			t.Fatalf("row %d has unacceptable word shape: %q", i+1, word)
+		}
+		if _, duplicate := seen[word]; duplicate {
+			t.Fatalf("row %d duplicates word %q", i+1, word)
+		}
+		seen[word] = struct{}{}
+		if _, common := known[word]; common {
+			t.Fatalf("row %d contains common word %q", i+1, word)
+		}
+		if strings.TrimSpace(record[2]) == "" || strings.TrimSpace(record[3]) == "" {
+			t.Fatalf("row %d lacks meaning or sentence: %#v", i+1, record)
+		}
+	}
 }

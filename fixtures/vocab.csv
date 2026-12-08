@@ -1,2 +1,193 @@
-w1,serendipity,the faculty of finding valuable things by accident,The researcher found serendipity in the archive.
-w2,ameliorate,to make something better,Good habits can ameliorate a rough day.
+w1,abate,to become less intense or widespread,The storm began to abate by morning.
+w2,aberration,a departure from what is normal or expected,The sudden cold snap was an aberration.
+w3,abscond,"to leave secretly, especially to avoid capture",The treasurer absconded with the funds.
+w4,acumen,keen practical judgment,Her business acumen saved the company.
+w5,admonish,to warn or reprimand firmly,The teacher admonished the class for its noise.
+w6,affable,friendly and easy to talk to,The affable host made everyone feel welcome.
+w7,alacrity,cheerful readiness,She accepted the invitation with alacrity.
+w8,anachronism,something out of its proper historical time,A pocket watch in a smartphone era feels like an anachronism.
+w9,apathy,lack of interest or concern,Voter apathy worries local organizers.
+w10,arcane,understood by only a few,The manual is full of arcane jargon.
+w11,ascetic,practicing severe self-discipline,The ascetic monk owned almost nothing.
+w12,assiduous,showing great care and persistence,Her assiduous research uncovered the truth.
+w13,audacious,bold and daring,The audacious plan surprised everyone.
+w14,austere,severe or plain in appearance,The room was austere but clean.
+w15,banal,boringly ordinary,The speech was full of banal clichés.
+w16,belligerent,hostile and aggressive,The belligerent customer shouted at the staff.
+w17,berate,to scold angrily,The coach berated the team for its sloppy play.
+w18,bombastic,pompous and inflated in language,The bombastic speech impressed no one.
+w19,brevity,shortness of expression,The editor prized brevity over ornament.
+w20,cajole,to persuade with flattery,She cajoled him into joining the choir.
+w21,callous,insensitive to others' suffering,His callous remark hurt her deeply.
+w22,candor,honest directness,Her candor made the meeting productive.
+w23,capricious,given to sudden changes of mood,The capricious weather ruined the picnic.
+w24,castigate,to criticize severely,The report castigated the agency for its failures.
+w25,caustic,bitterly sarcastic or corrosive,His caustic wit stung the audience.
+w26,chagrin,distress caused by failure or embarrassment,To his chagrin the joke fell flat.
+w27,charlatan,a fraud pretending to have skill,The charlatan sold fake remedies.
+w28,circumspect,cautious and prudent,The detective was circumspect about sharing details.
+w29,clandestine,secret and concealed,They held clandestine meetings after midnight.
+w30,coalesce,to come together as one,The scattered groups coalesced into a movement.
+w31,cogent,clear and convincing,She made a cogent argument for reform.
+w32,complacent,smugly self-satisfied,Success made the team complacent.
+w33,conciliatory,intended to placate,His conciliatory tone eased the tension.
+w34,condone,to accept or forgive,The school does not condone bullying.
+w35,conundrum,a difficult problem,The missing key was a conundrum.
+w36,copious,abundant,She took copious notes during the lecture.
+w37,corroborate,to confirm with evidence,Two witnesses corroborated her account.
+w38,credulous,too ready to believe,The credulous buyer trusted the salesman.
+w39,cursory,hasty and superficial,A cursory glance missed the error.
+w40,dearth,a scarcity,The village suffered a dearth of doctors.
+w41,deleterious,harmful,The policy had deleterious effects on small farms.
+w42,denigrate,to criticize unfairly,Do not denigrate work you do not understand.
+w43,deride,to mock contemptuously,Critics derided the plan as fantasy.
+w44,desultory,lacking a plan or purpose,They made desultory conversation.
+w45,diatribe,a bitter verbal attack,The editorial was a diatribe against the mayor.
+w46,didactic,intended to teach,The novel is didactic without being dull.
+w47,diffident,shy and lacking confidence,The diffident student rarely spoke.
+w48,dilatory,slow to act,The dilatory response worsened the crisis.
+w49,disseminate,to spread widely,The group disseminated the findings online.
+w50,dogmatic,asserting opinions as certain,His dogmatic style discouraged questions.
+w51,ebullient,cheerful and full of energy,The ebullient crowd cheered for hours.
+w52,efficacious,effective,The treatment proved efficacious.
+w53,elucidate,to make clear,The diagram elucidates the process.
+w54,emaciated,abnormally thin,The rescue dog was emaciated but alive.
+w55,emulate,to imitate with effort to equal,Young players emulate their heroes.
+w56,enervate,to drain energy,The heat enervated the whole crew.
+w57,enigmatic,mysterious,Her enigmatic smile gave nothing away.
+w58,ephemeral,lasting a very short time,The fame was ephemeral.
+w59,equivocal,ambiguous,The answer was equivocal.
+w60,erudite,learned and scholarly,The erudite essay cited many sources.
+w61,esoteric,understood by a small group,The paper was too esoteric for a general audience.
+w62,eulogy,a speech of praise,He delivered a moving eulogy.
+w63,exacerbate,to make worse,The delay exacerbated the shortage.
+w64,exasperate,to irritate intensely,The repeated errors exasperated her.
+w65,exculpate,to clear from blame,New evidence exculpated the defendant.
+w66,extol,to praise highly,The coach extolled the team's discipline.
+w67,extraneous,irrelevant,Remove extraneous details from the summary.
+w68,facetious,joking inappropriately,His facetious remark broke the solemn mood.
+w69,fallacious,based on a mistaken belief,The argument rests on a fallacious premise.
+w70,fastidious,very attentive to detail,The fastidious editor caught every typo.
+w71,fickle,changing loyalties,The fickle weather ruined our plans.
+w72,foment,to stir up trouble,The speech helped foment unrest.
+w73,forbearance,patient restraint,He showed remarkable forbearance under pressure.
+w74,fortuitous,happening by chance,A fortuitous meeting led to the job.
+w75,frugal,economical,Their frugal habits paid off.
+w76,garrulous,excessively talkative,The garrulous guide barely paused for breath.
+w77,germane,relevant,Keep your comments germane to the topic.
+w78,grandiloquent,pompous in language,The grandiloquent toast made everyone smirk.
+w79,gregarious,sociable,The gregarious neighbor knew everyone.
+w80,guile,cunning deceit,The plot was full of guile.
+w81,hackneyed,overused and stale,The film relies on hackneyed twists.
+w82,harbinger,a sign of what is coming,The first frost is a harbinger of winter.
+w83,hedonism,pursuit of pleasure,The novel celebrates hedonism and risk.
+w84,hiatus,a pause,The band returned after a long hiatus.
+w85,iconoclast,one who attacks established beliefs,The iconoclast challenged every rule.
+w86,idiosyncrasy,a peculiar habit,His habit of humming is an idiosyncrasy.
+w87,impetuous,acting rashly,The impetuous decision cost them dearly.
+w88,implacable,unable to be appeased,The implacable critic refused every compromise.
+w89,incongruous,out of place,The modern sculpture looked incongruous in the old chapel.
+w90,indefatigable,tireless,The indefatigable volunteer worked all night.
+w91,indolent,lazy,The indolent afternoon slipped away.
+w92,ineffable,too great for words,The view had an ineffable beauty.
+w93,inexorable,impossible to stop,The inexorable tide erased the sandcastle.
+w94,innocuous,harmless,The remark was innocuous.
+w95,insidious,subtly harmful,The insidious rumor spread quietly.
+w96,intrepid,fearless,The intrepid explorer crossed the ice.
+w97,irascible,easily angered,The irascible editor hated delays.
+w98,jubilant,joyful,The jubilant fans filled the street.
+w99,juxtapose,to place side by side,The exhibit juxtaposes old maps with new data.
+w100,laconic,using few words,His laconic reply ended the debate.
+w101,languid,slow and relaxed,The languid afternoon felt endless.
+w102,laudable,deserving praise,The charity's work is laudable.
+w103,lethargic,sluggish,The heat made everyone lethargic.
+w104,levity,lack of seriousness,A little levity eased the tension.
+w105,lucid,clear and easy to understand,Her explanation was lucid.
+w106,magnanimous,generous toward a rival,The winner was magnanimous in victory.
+w107,malevolent,wishing harm,The malevolent glare unsettled him.
+w108,malleable,easily shaped or influenced,Young minds are malleable.
+w109,mercurial,changeable in mood,The mercurial artist changed plans hourly.
+w110,meticulous,extremely careful,She kept meticulous records.
+w111,mollify,to soothe,The apology mollified the customer.
+w112,nascent,just beginning,The nascent industry needs support.
+w113,nebulous,vague,The proposal remained nebulous.
+w114,nefarious,wicked,The nefarious scheme was exposed.
+w115,nonchalant,casually calm,He gave a nonchalant shrug.
+w116,obfuscate,to make unclear,The report seemed designed to obfuscate.
+w117,obsequious,excessively eager to please,The obsequious waiter hovered nearby.
+w118,opulent,luxurious,The opulent lobby glittered.
+w119,ostentatious,showy,The ostentatious display embarrassed the host.
+w120,parsimonious,very frugal,The parsimonious owner refused repairs.
+w121,paucity,scarcity,There is a paucity of reliable data.
+w122,pedantic,overly concerned with detail,The pedantic review missed the point.
+w123,penchant,a strong liking,He has a penchant for old maps.
+w124,perfunctory,done without care,The inspection was perfunctory.
+w125,perspicacious,perceptive,The perspicacious critic saw the flaw.
+w126,petulant,childishly sulky,The petulant reply surprised no one.
+w127,placate,to calm,The manager tried to placate the crowd.
+w128,poignant,emotionally moving,The letter was a poignant reminder.
+w129,precocious,advanced for one's age,The precocious child read early.
+w130,predilection,a preference,He has a predilection for spicy food.
+w131,prevaricate,to avoid the truth,The witness began to prevaricate.
+w132,probity,honesty,The judge was known for her probity.
+w133,proclivity,a tendency,He has a proclivity for exaggeration.
+w134,pugnacious,eager to fight,The pugnacious debater never backed down.
+w135,quagmire,a difficult situation,The project became a legal quagmire.
+w136,quell,to suppress,The officers quelled the disturbance.
+w137,querulous,complaining,The querulous passenger demanded attention.
+w138,quintessential,the perfect example,The café is the quintessential neighborhood spot.
+w139,rancor,bitter resentment,The dispute left lasting rancor.
+w140,recalcitrant,stubbornly resistant,The recalcitrant engine refused to start.
+w141,reclusive,avoiding company,The reclusive artist rarely gave interviews.
+w142,relegate,to move to a lower position,The story was relegated to page ten.
+w143,remiss,negligent,I was remiss in not calling earlier.
+w144,repudiate,to reject,The group repudiated the false claim.
+w145,reticent,unwilling to speak,He was reticent about his past.
+w146,reverent,deeply respectful,The crowd fell into reverent silence.
+w147,rife,widespread,The rumor was rife in the office.
+w148,rudimentary,basic,He has rudimentary Spanish.
+w149,sagacious,wise,The sagacious advisor saw the risk.
+w150,sanctimonious,hypocritically moral,The sanctimonious speech annoyed the staff.
+w151,sardonic,grimly mocking,He gave a sardonic laugh.
+w152,scintillating,brilliant and lively,The scintillating conversation lasted for hours.
+w153,scrutinize,to examine closely,Auditors scrutinized the accounts.
+w154,serendipity,a fortunate accidental discovery,Finding the book was pure serendipity.
+w155,servile,excessively submissive,The servile assistant agreed to everything.
+w156,solicitous,showing concern,The solicitous nurse checked often.
+w157,soporific,causing sleep,The lecture was soporific.
+w158,specious,superficially plausible but false,The specious argument collapsed under scrutiny.
+w159,spurious,false,The spurious data undermined the study.
+w160,stoic,enduring pain without complaint,He remained stoic through the ordeal.
+w161,succinct,brief and clear,Her summary was succinct.
+w162,supercilious,arrogantly superior,The supercilious clerk ignored the question.
+w163,surreptitious,secretive,He cast a surreptitious glance at the letter.
+w164,sycophant,a flatterer,The sycophant agreed with every word.
+w165,taciturn,habitually silent,The taciturn farmer nodded once.
+w166,tantamount,equivalent in effect,The refusal was tantamount to surrender.
+w167,temerity,boldness that may be reckless,She had the temerity to question the boss.
+w168,terse,brief and abrupt,His terse reply ended the call.
+w169,thwart,to prevent,The rain thwarted our plans.
+w170,timorous,fearful,The timorous rabbit froze.
+w171,torpor,sluggish inactivity,The heat induced a pleasant torpor.
+w172,tortuous,full of twists,The tortuous path led uphill.
+w173,tractable,easy to manage,The problem is tractable with better data.
+w174,trepidation,fear about the future,She opened the letter with trepidation.
+w175,truculent,aggressively defiant,The truculent fan refused to leave.
+w176,untenable,impossible to defend,The position became untenable.
+w177,upbraid,to scold,The manager upbraided the team for the delay.
+w178,vacillate,to waver,He vacillated between the two offers.
+w179,vapid,dull and empty,The vapid conversation bored everyone.
+w180,vehement,intensely forceful,She made a vehement denial.
+w181,veracity,truthfulness,The veracity of the report was questioned.
+w182,verbose,wordy,The verbose memo could have been shorter.
+w183,vicarious,experienced through another,He felt vicarious pride in his student's success.
+w184,vigilant,watchful,The guards remained vigilant.
+w185,vindicate,to clear of blame,The evidence vindicated her.
+w186,virulent,extremely harmful or hostile,The virulent strain spread quickly.
+w187,viscous,thick and sticky,The viscous syrup poured slowly.
+w188,vivacious,lively,The vivacious host energized the room.
+w189,vociferous,loudly outspoken,The vociferous minority dominated the meeting.
+w190,voluminous,very large or full,The voluminous report filled three binders.
+w191,voracious,having a huge appetite,The voracious reader finished a book a day.
+w192,wanton,deliberate and unprovoked,The wanton destruction shocked the town.
+w193,whimsical,playful and fanciful,The whimsical illustrations delighted children.

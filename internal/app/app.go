@@ -718,7 +718,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 		}
 		selected = true
 	}
-	s.logger.Printf("stream %s: selected candidate %s (%q, weight=%.2f, reason=%s)", spec.ID, choice.ItemID, choice.Title, choice.Weight, decision.Reason)
+	s.logger.Printf("stream %s: selected candidate %s (%q, weight=%.2f, freq=%d, reason=%s)", spec.ID, choice.ItemID, choice.Title, choice.Weight, choice.Frequency, decision.Reason)
 	if selected && s.isWordSource(spec) {
 		if boosted, changed, err := s.boostWordCandidate(ctx, spec, choice); err != nil {
 			s.logf("word sentence boost hard failure stream=%q word=%q item=%q error=%v", spec.ID, choice.Title, choice.ItemID, err)

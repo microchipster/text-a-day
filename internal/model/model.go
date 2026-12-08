@@ -48,6 +48,11 @@ type SourceSpec struct {
 	RepeatDelayDays int               `json:"repeat_delay_days"`
 	FreshFirst      bool              `json:"fresh_first"`
 	WeightBias      float64           `json:"weight_bias"`
+
+	// DisableDictionaryFallback keeps a vocab stream to its curated CSV rows.
+	DisableDictionaryFallback bool  `json:"disable_dictionary_fallback,omitempty"`
+	MinWordFrequency          int64 `json:"min_word_frequency,omitempty"`
+	MaxWordFrequency          int64 `json:"max_word_frequency,omitempty"`
 }
 
 type SelectionSpec struct {
@@ -74,15 +79,16 @@ func (s StreamSpec) Deployed() bool {
 }
 
 type Candidate struct {
-	StreamID string            `json:"stream_id"`
-	SourceID string            `json:"source_id"`
-	ItemID   string            `json:"item_id"`
-	Title    string            `json:"title"`
-	Body     string            `json:"body"`
-	Messages []string          `json:"messages"`
-	Tags     []string          `json:"tags"`
-	Weight   float64           `json:"weight"`
-	Metadata map[string]string `json:"metadata"`
+	StreamID  string            `json:"stream_id"`
+	SourceID  string            `json:"source_id"`
+	ItemID    string            `json:"item_id"`
+	Title     string            `json:"title"`
+	Body      string            `json:"body"`
+	Messages  []string          `json:"messages"`
+	Tags      []string          `json:"tags"`
+	Weight    float64           `json:"weight"`
+	Frequency int64             `json:"frequency,omitempty"`
+	Metadata  map[string]string `json:"metadata"`
 }
 
 func (c Candidate) Fingerprint() string {

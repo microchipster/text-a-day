@@ -29,6 +29,7 @@ type CorpusSource struct {
 
 type wordEnrichment struct {
 	Definition      string   `json:"definition"`
+	Frequency       int64    `json:"frequency,omitempty"`
 	PartOfSpeech    string   `json:"part_of_speech"`
 	DefinitionTypes []string `json:"-"`
 	Pronunciation   string   `json:"pronunciation"`
@@ -88,32 +89,51 @@ func (c *CorpusSource) Candidates(ctx context.Context, state model.StreamState) 
 				continue
 			}
 		}
+		if isVocabulary {
+			wordKey := normalizeWord(candidate.Title)
+			if wordKey == "" {
+				continue
+			}
+			seenWords[wordKey] = struct{}{}
+		}
 		if shouldSkipCorpusCandidate(candidate, skipWords, c.Spec.Kind) {
 			continue
 		}
 		if isVocabulary {
+			wordKey := normalizeWord(candidate.Title)
 			applyWordEnrichment(&candidate, dictionary, rhymes)
+			candidate.Frequency = dictionary[wordKey].Frequency
+			if !wordFrequencyAllowed(candidate.Frequency, c.Spec, false) {
+				continue
+			}
 			candidate.Weight = vocabularyWeight(candidate, histogram, c.Spec.WeightBias)
-			seenWords[normalizeWord(candidate.Title)] = struct{}{}
 		}
 		items = append(items, candidate)
 		if c.Spec.Limit > 0 && len(items) >= c.Spec.Limit {
 			break
 		}
 	}
-	if isVocabulary {
+	if isVocabulary && !c.Spec.DisableDictionaryFallback {
+		requireFrequency := c.Spec.MinWordFrequency > 0 || c.Spec.MaxWordFrequency > 0
 		for _, word := range sortedDictionaryWords(dictionary) {
 			if c.Spec.Limit > 0 && len(items) >= c.Spec.Limit {
 				break
 			}
-			if _, seen := seenWords[word]; seen || dictionary[word].Definition == "" {
+			entry := dictionary[word]
+			if _, seen := seenWords[word]; seen || entry.Definition == "" {
 				continue
 			}
-			candidate := dictionaryCandidate(c.Spec.Path, word, dictionary[word])
+			if !wordFrequencyAllowed(entry.Frequency, c.Spec, requireFrequency) {
+				continue
+			}
+			candidate := dictionaryCandidate(c.Spec.Path, word, entry)
 			if shouldSkipCorpusCandidate(candidate, skipWords, c.Spec.Kind) {
 				continue
 			}
 			applyWordEnrichment(&candidate, dictionary, rhymes)
+			if !hasDictionaryWordQuality(candidate) {
+				continue
+			}
 			candidate.Weight = vocabularyWeight(candidate, histogram, c.Spec.WeightBias)
 			items = append(items, candidate)
 			seenWords[word] = struct{}{}
@@ -140,12 +160,13 @@ func sortedDictionaryWords(dictionary map[string]wordEnrichment) []string {
 func dictionaryCandidate(sourceID, word string, entry wordEnrichment) model.Candidate {
 	definition := strings.TrimSpace(entry.Definition)
 	return model.Candidate{
-		SourceID: sourceID,
-		ItemID:   "dictionary:" + word,
-		Title:    word,
-		Body:     definition,
-		Weight:   1,
-		Metadata: map[string]string{"word": word, "meaning": definition},
+		SourceID:  sourceID,
+		ItemID:    "dictionary:" + word,
+		Title:     word,
+		Body:      definition,
+		Weight:    1,
+		Frequency: entry.Frequency,
+		Metadata:  map[string]string{"word": word, "meaning": definition},
 	}
 }
 
@@ -267,9 +288,9 @@ func loadSQLiteWordEnrichment(path string) (map[string]wordEnrichment, error) {
 
 	var query string
 	if stemsExists > 0 {
-		query = `SELECT d.word, d.part_of_speech, d.definition FROM stems s JOIN dictionary d ON s.word = d.word WHERE s.google_ngram_frequency > 0`
+		query = `SELECT d.word, d.part_of_speech, d.definition, COALESCE(s.google_ngram_frequency, 0) FROM dictionary d LEFT JOIN stems s ON s.word = d.word WHERE d.word <> ''`
 	} else {
-		query = `SELECT word, part_of_speech, definition FROM dictionary WHERE word <> ''`
+		query = `SELECT word, part_of_speech, definition, 0 FROM dictionary WHERE word <> ''`
 	}
 
 	rows, err := db.Query(query)
@@ -279,7 +300,8 @@ func loadSQLiteWordEnrichment(path string) (map[string]wordEnrichment, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var word, partOfSpeech, definition sql.NullString
-		if err := rows.Scan(&word, &partOfSpeech, &definition); err != nil {
+		var frequency int64
+		if err := rows.Scan(&word, &partOfSpeech, &definition, &frequency); err != nil {
 			return nil, fmt.Errorf("scan dictionary table in %q: %w", path, err)
 		}
 		defStr := strings.TrimSpace(definition.String)
@@ -292,6 +314,9 @@ func loadSQLiteWordEnrichment(path string) (map[string]wordEnrichment, error) {
 		}
 		entry := result[key]
 		entry.Definition = strings.TrimSpace(strings.Join(nonEmpty([]string{entry.Definition, defStr}), "; "))
+		if frequency > entry.Frequency {
+			entry.Frequency = frequency
+		}
 		if defStr != "" && partOfSpeech.String != "" {
 			entry.DefinitionTypes = append(entry.DefinitionTypes, partOfSpeech.String)
 		}
@@ -462,18 +487,46 @@ func addRhymeGroupWords(group map[string][]string, word string, signatures ...st
 }
 
 func vocabularyWeight(candidate model.Candidate, histogram map[string]float64, bias float64) float64 {
-	count := histogramCount(candidate.Title, histogram)
-	if count < 0 {
-		count = 0
-	}
 	weight := 1 + bias*wordUtilityWeight(candidate)
-	if count > 0 {
+	if candidate.Frequency > 0 {
+		weight *= wordFrequencyPreference(candidate.Frequency)
+	} else if count := histogramCount(candidate.Title, histogram); count > 0 {
 		weight /= 1 + math.Log1p(count)*(1+bias)
 	}
-	if weight < 0.05 {
-		return 0.05
-	}
 	return weight
+}
+
+func wordFrequencyPreference(frequency int64) float64 {
+	if frequency <= 0 {
+		return 1
+	}
+	// Prefer the middle of the useful band. Too common and too obscure both lose.
+	distance := math.Abs(math.Log10(float64(frequency)) - math.Log10(5000))
+	return 0.25 + 0.75*math.Exp(-distance*distance/0.5)
+}
+
+func wordFrequencyAllowed(frequency int64, spec model.SourceSpec, require bool) bool {
+	if frequency <= 0 {
+		return !require
+	}
+	if spec.MinWordFrequency > 0 && frequency < spec.MinWordFrequency {
+		return false
+	}
+	if spec.MaxWordFrequency > 0 && frequency > spec.MaxWordFrequency {
+		return false
+	}
+	return true
+}
+
+func hasDictionaryWordQuality(candidate model.Candidate) bool {
+	definition := strings.TrimSpace(candidate.Metadata["definition"])
+	if definition == "" {
+		definition = strings.TrimSpace(candidate.Body)
+	}
+	if !isAcceptableDictionaryDefinition(definition) {
+		return false
+	}
+	return wordUtilityWeight(candidate) >= 0.25
 }
 
 func histogramCount(title string, histogram map[string]float64) float64 {
@@ -628,6 +681,10 @@ var (
 	geoDefinitionRegex = regexp.MustCompile(`(?i)^(?:(?:a|the|an)\s+)?(?:capital|largest city|city|port|town|province|state|river|mountain|island|country|republic|lake|county|ancient city|village|administrative district|borough|department|kingdom|principality|seaport|peninsula|strait|volcano|sheikhdom|sultanate|emirate|archipelago|atoll|oasis|plateau|gulf|bay|sea|ocean|canal)\s+(?:in|of|on|near)\b|^capital\s+of\s+`)
 
 	bioDefinitionRegex = regexp.MustCompile(`(?i)^(?:(?:United States|American|English|British|French|German|Italian|Spanish|Russian|Greek|Roman|Irish|Scottish|Welsh|Austrian|Polish|Swedish|Norwegian|Danish|Finnish|Dutch|Belgian|Swiss|Canadian|Australian|Chinese|Japanese|Indian|Jewish|Egyptian|Persian|Arab|Hungarian|Czech|Mexican|Brazilian)\s+(?:sociologist|painter|poet|general|physicist|chemist|biologist|author|writer|novelist|mathematician|philosopher|composer|conductor|inventor|educator|statesman|politician|jurist|astronomer|sculptor|dramatist|playwright|architect|naturalist|botanist|zoologist|economist|historian|psychologist|theologian|explorer|archaeologist|physician|surgeon|prizefighter|athlete|swimmer|runner|tennis player|actor|actress|comedian|comedienne|singer|filmmaker|clergyman|abbot|bishop|pope|king|queen|emperor|empress|prince|princess|duke|duchess|monarch|ruler|czar|tsar|president|prime minister)|(?:\d+(?:st|nd|rd|th)\s+)?(?:President|Prime Minister|King|Queen|Emperor|Pope|Baron|Earl|Viscount|Duke|Count|Lord)\s+(?:of|who)|an indigenous person who was born|\((?:Greek|Roman|Norse|Egyptian|Hindu)\s+mythology\)\s+(?:the|a)\s+)`)
+
+	encyclopedicDefinitionRegex = regexp.MustCompile(`(?i)^(?:(?:a|an|the)\s+)?(?:American|British|English|French|German|Italian|Spanish|Russian|Greek|Roman|Chinese|Japanese|Indian|Egyptian|Persian|Mexican|Brazilian|Canadian|Australian)\s+(?:operation|battle|war|city|town|village|river|mountain|island|country|state|county|capital|port|region|lake|sea|ocean|genus|species|family|language|former|native|member|unit|system)\b|\bWorld War\b|^genus\b|^species\b|^family\b|^a genus\b|^a species\b|^a family\b`)
+
+	offensiveDefinitionRegex = regexp.MustCompile(`(?i)\b(?:obscene|offensive|vulgar|derogatory|slang|archaic|obsolete)\b`)
 )
 
 func isProperNounOrBiographicalDefinition(def string) bool {
@@ -650,6 +707,36 @@ func isProperNounOrBiographicalDefinition(def string) bool {
 func isMultiWordPhrase(text string) bool {
 	text = strings.TrimSpace(text)
 	return strings.Contains(text, " ") || strings.Contains(text, "_")
+}
+
+func isAcceptableWordShape(word string) bool {
+	word = strings.TrimSpace(word)
+	if len(word) < 4 || len(word) > 15 {
+		return false
+	}
+	for _, r := range word {
+		if !unicode.IsLetter(r) && r != '\'' && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isAcceptableDictionaryDefinition(def string) bool {
+	def = strings.TrimSpace(def)
+	if len(def) < 15 || len(def) > 240 {
+		return false
+	}
+	if isProperNounOrBiographicalDefinition(def) {
+		return false
+	}
+	if encyclopedicDefinitionRegex.MatchString(def) {
+		return false
+	}
+	if offensiveDefinitionRegex.MatchString(def) {
+		return false
+	}
+	return true
 }
 
 func isProperNounOrBiographicalCandidate(candidate model.Candidate) bool {
@@ -694,11 +781,11 @@ func shouldSkipCorpusCandidate(candidate model.Candidate, skipWords map[string]s
 		if isNumericOrInvalidWord(candidate.Title) {
 			return true
 		}
-		if isMultiWordPhrase(candidate.Title) {
+		if isMultiWordPhrase(candidate.Title) || !isAcceptableWordShape(candidate.Title) {
 			return true
 		}
 		if word, ok := candidate.Metadata["word"]; ok {
-			if isNumericOrInvalidWord(word) || isMultiWordPhrase(word) {
+			if isNumericOrInvalidWord(word) || isMultiWordPhrase(word) || !isAcceptableWordShape(word) {
 				return true
 			}
 		}
