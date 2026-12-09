@@ -1559,3 +1559,17 @@ func TestBoostWordCandidateFallbackOnModelFailure(t *testing.T) {
 		t.Fatalf("expected both models to be called on fallback, got %+v", calls)
 	}
 }
+
+func TestFormatWordBodyIncludesExampleSource(t *testing.T) {
+	body := formatWordBody(model.Candidate{
+		Title: "exultation",
+		Metadata: map[string]string{
+			"definition":     "a feeling of extreme joy",
+			"sentence":       "The look of exultation announced the truth.",
+			"example_source": "The Last of the Mohicans — James Fenimore Cooper",
+		},
+	})
+	if !strings.Contains(body, "📚 The Last of the Mohicans — James Fenimore Cooper") {
+		t.Fatalf("body lacks source attribution: %q", body)
+	}
+}

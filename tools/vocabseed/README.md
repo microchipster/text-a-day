@@ -153,11 +153,25 @@ a link back to this directory. That is the whole attribution requirement.
   the weights in `build_candidates` / `rescore`.
 * Different size: `--limit`, and adjust the tier split in `assign_tiers`.
 
+## Community word exclusions
+
+The bot hard-skips words in `fixtures/word_exclusions.txt`. Rebuild the
+histogram-derived candidates with:
+
+```bash
+python3 tools/vocabseed/build_exclusions.py \
+  --histogram /path/to/word_histogram.csv
+```
+
+The script keeps existing entries, adds pool words at or above the count
+threshold, and writes the sorted union. Review the diff before committing.
+
 ## Files
 
 | file | role |
 | --- | --- |
 | `build.py` | CLI, tiering, CSV/meta writer |
+| `build_exclusions.py` | refresh the reviewed community hard-skip list |
 | `wordnet_source.py` | stdlib WordNet 3.0 reader (no nltk, no sqlite) |
 | `corpus_source.py` | Gutenberg download, counting, example harvesting |
 | `scoring.py` | filters, morphology, scoring, dedupe keys |
