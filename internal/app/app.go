@@ -586,6 +586,29 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 	return fmt.Sprintf("posted %s to %s (%s)", streamID, roomID, raw.ItemID), nil
 }
 
+func (s *Service) pickStreamCandidate(now time.Time, spec model.StreamSpec, candidates []model.Candidate, state model.StreamState) (model.Candidate, selection.Decision, error) {
+	if s.isWordSource(spec) {
+		if strings.TrimSpace(s.config.TextADayAIAPIKey) == "" {
+			candidates = candidatesWithExamples(candidates)
+		}
+		return s.selector.PickForward(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec), state.LastItemID)
+	}
+	return s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+}
+
+func candidatesWithExamples(candidates []model.Candidate) []model.Candidate {
+	filtered := make([]model.Candidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if strings.TrimSpace(candidate.Metadata["sentence"]) != "" {
+			filtered = append(filtered, candidate)
+		}
+	}
+	if len(filtered) == 0 {
+		return candidates
+	}
+	return filtered
+}
+
 func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.Time) (PreviewResult, error) {
 	defer s.lockRun()()
 	spec, ok := s.streamSpec(streamID)
@@ -644,7 +667,7 @@ func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.T
 			return PreviewResult{}, fmt.Errorf("all quote candidates were rejected by AI for stream %q", spec.ID)
 		}
 	} else {
-		choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+		choice, decision, err = s.pickStreamCandidate(now, spec, candidates, state)
 		if err != nil {
 			return PreviewResult{}, err
 		}
@@ -712,13 +735,13 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 			return "", fmt.Errorf("all quote candidates were rejected by AI for stream %q", spec.ID)
 		}
 	} else {
-		choice, decision, err = s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+		choice, decision, err = s.pickStreamCandidate(now, spec, candidates, state)
 		if err != nil {
 			return "", fmt.Errorf("select candidate for stream %q: %w", spec.ID, err)
 		}
 		selected = true
 	}
-	s.logger.Printf("stream %s: selected candidate %s (%q, weight=%.2f, freq=%d, reason=%s)", spec.ID, choice.ItemID, choice.Title, choice.Weight, choice.Frequency, decision.Reason)
+	s.logger.Printf("stream %s: selected candidate %s (%q, weight=%.2f, reason=%s)", spec.ID, choice.ItemID, choice.Title, choice.Weight, decision.Reason)
 	if selected && s.isWordSource(spec) {
 		if boosted, changed, err := s.boostWordCandidate(ctx, spec, choice); err != nil {
 			s.logf("word sentence boost hard failure stream=%q word=%q item=%q error=%v", spec.ID, choice.Title, choice.ItemID, err)

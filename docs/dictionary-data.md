@@ -13,12 +13,10 @@ may contain `definition`, `etymology`, `synonyms`, `examples`, and
 `translations`.
 `source.rhyme_path` accepts the same SQLite database, a JSON file keyed by
 normalized word with an array of rhyme words, or a frozen HTTPS URL to either
-format. The bot adds these fields to candidate metadata and includes the
-definition and first example in the posted body. For vocabulary streams,
-dictionary entries not already present in `vocab.csv` supplement the CSV
-candidate pool until configured candidate limit is reached. This lets the
-offline dictionary provide a substantial pool while CSV rows remain useful
-for curated meanings and example sentences.
+format. The bot adds missing fields to candidate metadata. The curated word
+pool is the only candidate source; dictionary-only words are not added. Pool
+`definition` and `example` win, while the dictionary fills pronunciation,
+etymology, synonyms, antonyms, rhymes, and translations.
 
 WordNet 3.0 is a suitable source for definitions, synonyms, and lexical
 relations. CMUdict is a suitable source for pronunciation-derived rhymes. Do
@@ -36,6 +34,6 @@ The example JSON files are deliberately tiny schema examples, not copies of
 those datasets.
 
 For the Ansible deployment, the role downloads the frozen upstream dictionary
-once into `data/dictionary.db` and reuses that cached file on redeploy. Delete
-that file manually if you want to force a fresh download. The word stream uses
-the same SQLite file for both dictionary and rhyme lookups.
+into `data/dictionary.db`, verifies its SHA256, and reuses the cached file on
+redeploy. Delete that file manually if you want to force a fresh download. The
+word stream uses the same SQLite file for both dictionary and rhyme lookups.

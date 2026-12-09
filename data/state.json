@@ -623,11 +623,11 @@
       },
       "source": {
         "kind": "vocab_csv",
-        "path": "fixtures/vocab.csv",
+        "path": "fixtures/vocab_pool.csv",
         "url": "",
         "format": "",
         "known_words_path": "fixtures/known_words.txt",
-        "excluded_path": "fixtures/known_words.txt",
+        "excluded_path": "fixtures/word_exclusions.txt",
         "fields": null,
         "metadata": null,
         "limit": 0,

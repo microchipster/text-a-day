@@ -61,21 +61,12 @@ func (c *CorpusSource) Candidates(ctx context.Context, state model.StreamState) 
 	if err != nil {
 		return nil, state, fmt.Errorf("load skip-word files: %w", err)
 	}
-	histogram, err := loadWordHistogram(ctx, c.Spec.HistogramPath)
-	if err != nil {
-		return nil, state, fmt.Errorf("load word histogram: %w", err)
+
+	if isVocabKind(c.Spec.Kind) {
+		return c.vocabularyCandidates(ctx, records, skipWords)
 	}
-	dictionary, err := loadWordEnrichment(ctx, c.Spec.DictionaryPath)
-	if err != nil {
-		return nil, state, fmt.Errorf("load word dictionary: %w", err)
-	}
-	rhymes, err := loadWordRhymes(ctx, c.Spec.RhymePath)
-	if err != nil {
-		return nil, state, fmt.Errorf("load word rhymes: %w", err)
-	}
-	isVocabulary := NormalizeKind(c.Spec.Kind) == "vocab_csv" || NormalizeKind(c.Spec.Kind) == "vocab"
+
 	items := make([]model.Candidate, 0, len(records))
-	seenWords := make(map[string]struct{}, len(records))
 	for i, record := range records {
 		if len(record) == 0 {
 			continue
@@ -89,85 +80,159 @@ func (c *CorpusSource) Candidates(ctx context.Context, state model.StreamState) 
 				continue
 			}
 		}
-		if isVocabulary {
-			wordKey := normalizeWord(candidate.Title)
-			if wordKey == "" {
-				continue
-			}
-			seenWords[wordKey] = struct{}{}
-		}
 		if shouldSkipCorpusCandidate(candidate, skipWords, c.Spec.Kind) {
 			continue
-		}
-		if isVocabulary {
-			wordKey := normalizeWord(candidate.Title)
-			applyWordEnrichment(&candidate, dictionary, rhymes)
-			candidate.Frequency = dictionary[wordKey].Frequency
-			if !wordFrequencyAllowed(candidate.Frequency, c.Spec, false) {
-				continue
-			}
-			candidate.Weight = vocabularyWeight(candidate, histogram, c.Spec.WeightBias)
 		}
 		items = append(items, candidate)
 		if c.Spec.Limit > 0 && len(items) >= c.Spec.Limit {
 			break
 		}
 	}
-	if isVocabulary && !c.Spec.DisableDictionaryFallback {
-		requireFrequency := c.Spec.MinWordFrequency > 0 || c.Spec.MaxWordFrequency > 0
-		for _, word := range sortedDictionaryWords(dictionary) {
-			if c.Spec.Limit > 0 && len(items) >= c.Spec.Limit {
-				break
-			}
-			entry := dictionary[word]
-			if _, seen := seenWords[word]; seen || entry.Definition == "" {
-				continue
-			}
-			if !wordFrequencyAllowed(entry.Frequency, c.Spec, requireFrequency) {
-				continue
-			}
-			candidate := dictionaryCandidate(c.Spec.Path, word, entry)
-			if shouldSkipCorpusCandidate(candidate, skipWords, c.Spec.Kind) {
-				continue
-			}
-			applyWordEnrichment(&candidate, dictionary, rhymes)
-			if !hasDictionaryWordQuality(candidate) {
-				continue
-			}
-			candidate.Weight = vocabularyWeight(candidate, histogram, c.Spec.WeightBias)
-			items = append(items, candidate)
-			seenWords[word] = struct{}{}
-		}
-	}
 	return items, state, nil
 }
 
-func sortedDictionaryWords(dictionary map[string]wordEnrichment) []string {
-	words := make([]string, 0, len(dictionary))
-	for word, entry := range dictionary {
-		if strings.TrimSpace(entry.Definition) == "" {
-			continue
-		}
-		if isNumericOrInvalidWord(word) || isMultiWordPhrase(word) {
-			continue
-		}
-		words = append(words, word)
+func (c *CorpusSource) vocabularyCandidates(ctx context.Context, records [][]string, skipWords map[string]struct{}) ([]model.Candidate, model.StreamState, error) {
+	if len(records) == 0 {
+		return nil, model.StreamState{}, fmt.Errorf("vocab source %q is empty", c.Spec.Path)
 	}
-	sort.Strings(words)
-	return words
+	header := csvHeader(records[0])
+	if _, ok := header["word"]; !ok {
+		return nil, model.StreamState{}, fmt.Errorf("vocab source %q must have a header row containing word", c.Spec.Path)
+	}
+	dictionary, err := loadWordEnrichment(ctx, c.Spec.DictionaryPath)
+	if err != nil {
+		return nil, model.StreamState{}, fmt.Errorf("load word dictionary: %w", err)
+	}
+	rhymes, err := loadWordRhymes(ctx, c.Spec.RhymePath)
+	if err != nil {
+		return nil, model.StreamState{}, fmt.Errorf("load word rhymes: %w", err)
+	}
+	histogram, err := loadWordHistogram(ctx, c.Spec.HistogramPath)
+	if err != nil {
+		return nil, model.StreamState{}, fmt.Errorf("load word histogram: %w", err)
+	}
+	items := make([]model.Candidate, 0, len(records)-1)
+	for i, record := range records[1:] {
+		if len(record) == 0 {
+			continue
+		}
+		candidate := c.vocabRecordToCandidate(i, record, header)
+		if candidate.ItemID == "" {
+			continue
+		}
+		if shouldSkipCorpusCandidate(candidate, skipWords, c.Spec.Kind) {
+			continue
+		}
+		if band := candidate.Metadata["freq_band"]; band == "9" || band == "10" {
+			continue
+		}
+		applyWordEnrichment(&candidate, dictionary, rhymes)
+		if c.Spec.HistogramPath != "" {
+			candidate.Frequency = dictionary[normalizeWord(candidate.Title)].Frequency
+			candidate.Weight = vocabularyWeight(candidate, histogram, c.Spec.WeightBias)
+		} else {
+			candidate.Weight = vocabularyScoreWeight(candidate)
+		}
+		items = append(items, candidate)
+	}
+	sortVocabularyCandidates(items)
+	if c.Spec.Limit > 0 && len(items) > c.Spec.Limit {
+		items = items[:c.Spec.Limit]
+	}
+	return items, model.StreamState{}, nil
 }
 
-func dictionaryCandidate(sourceID, word string, entry wordEnrichment) model.Candidate {
-	definition := strings.TrimSpace(entry.Definition)
-	return model.Candidate{
-		SourceID:  sourceID,
-		ItemID:    "dictionary:" + word,
-		Title:     word,
-		Body:      definition,
-		Weight:    1,
-		Frequency: entry.Frequency,
-		Metadata:  map[string]string{"word": word, "meaning": definition},
+func csvHeader(record []string) map[string]int {
+	header := make(map[string]int, len(record))
+	for i, value := range record {
+		header[strings.ToLower(strings.TrimSpace(value))] = i
 	}
+	return header
+}
+
+func recordField(record []string, header map[string]int, name string) string {
+	index, ok := header[name]
+	if !ok || index < 0 || index >= len(record) {
+		return ""
+	}
+	return strings.TrimSpace(record[index])
+}
+
+func (c *CorpusSource) vocabRecordToCandidate(index int, record []string, header map[string]int) model.Candidate {
+	word := recordField(record, header, "word")
+	if word == "" {
+		return model.Candidate{}
+	}
+	definition := recordField(record, header, "definition")
+	example := recordField(record, header, "example")
+	metadata := map[string]string{
+		"word":             word,
+		"meaning":          definition,
+		"definition":       definition,
+		"part_of_speech":   recordField(record, header, "pos"),
+		"definition_types": recordField(record, header, "pos"),
+		"sentence":         example,
+		"example_source":   recordField(record, header, "example_source"),
+		"synonyms":         recordField(record, header, "synonyms"),
+		"antonyms":         recordField(record, header, "antonyms"),
+		"register":         recordField(record, header, "register"),
+		"difficulty":       recordField(record, header, "difficulty"),
+		"tier":             recordField(record, header, "tier"),
+		"literary_score":   recordField(record, header, "literary_score"),
+		"freq_band":        recordField(record, header, "freq_band"),
+		"semantic_field":   recordField(record, header, "semantic_field"),
+	}
+	for key, value := range metadata {
+		if strings.TrimSpace(value) == "" {
+			delete(metadata, key)
+		}
+	}
+	bodyParts := nonEmpty([]string{definition, example})
+	return model.Candidate{
+		SourceID: c.Spec.Path,
+		ItemID:   word,
+		Title:    word,
+		Body:     strings.Join(bodyParts, "\n\n"),
+		Weight:   1,
+		Metadata: metadata,
+	}
+}
+
+func vocabularyScoreWeight(candidate model.Candidate) float64 {
+	score, err := strconv.Atoi(strings.TrimSpace(candidate.Metadata["literary_score"]))
+	if err != nil || score <= 0 {
+		return 1
+	}
+	return 1 + float64(score)/100
+}
+
+func sortVocabularyCandidates(items []model.Candidate) {
+	tierRank := map[string]int{"core": 0, "extended": 1, "deep": 2}
+	sort.SliceStable(items, func(i, j int) bool {
+		left, right := items[i], items[j]
+		leftTier, leftOK := tierRank[left.Metadata["tier"]]
+		if !leftOK {
+			leftTier = 99
+		}
+		rightTier, rightOK := tierRank[right.Metadata["tier"]]
+		if !rightOK {
+			rightTier = 99
+		}
+		if leftTier != rightTier {
+			return leftTier < rightTier
+		}
+		leftDifficulty, _ := strconv.Atoi(left.Metadata["difficulty"])
+		rightDifficulty, _ := strconv.Atoi(right.Metadata["difficulty"])
+		if leftDifficulty != rightDifficulty {
+			return leftDifficulty < rightDifficulty
+		}
+		leftScore, _ := strconv.Atoi(left.Metadata["literary_score"])
+		rightScore, _ := strconv.Atoi(right.Metadata["literary_score"])
+		if leftScore != rightScore {
+			return leftScore > rightScore
+		}
+		return left.Title < right.Title
+	})
 }
 
 func cleanWordList(values []string) []string {
@@ -183,48 +248,50 @@ func cleanWordList(values []string) []string {
 
 func applyWordEnrichment(candidate *model.Candidate, dictionary map[string]wordEnrichment, rhymes map[string][]string) {
 	word := normalizeWord(candidate.Title)
+	hadDefinition := strings.TrimSpace(candidate.Metadata["definition"]) != ""
+	hadSentence := strings.TrimSpace(candidate.Metadata["sentence"]) != ""
 	entry, ok := dictionary[word]
 	if ok {
-		if entry.Definition != "" {
+		if entry.Definition != "" && !hadDefinition {
 			candidate.Metadata["definition"] = entry.Definition
 		}
-		if len(entry.DefinitionTypes) > 0 {
+		if len(entry.DefinitionTypes) > 0 && strings.TrimSpace(candidate.Metadata["definition_types"]) == "" {
 			candidate.Metadata["definition_types"] = strings.Join(entry.DefinitionTypes, "; ")
 		}
-		if entry.Etymology != "" {
+		if entry.Etymology != "" && strings.TrimSpace(candidate.Metadata["etymology"]) == "" {
 			candidate.Metadata["etymology"] = entry.Etymology
 		}
-		if len(entry.Synonyms) > 0 {
+		if len(entry.Synonyms) > 0 && strings.TrimSpace(candidate.Metadata["synonyms"]) == "" {
 			synonyms := cleanWordList(entry.Synonyms)
 			if len(synonyms) > 0 {
 				candidate.Metadata["synonyms"] = strings.Join(synonyms, ", ")
 			}
 		}
-		if len(entry.Antonyms) > 0 {
+		if len(entry.Antonyms) > 0 && strings.TrimSpace(candidate.Metadata["antonyms"]) == "" {
 			antonyms := cleanWordList(entry.Antonyms)
 			if len(antonyms) > 0 {
 				candidate.Metadata["antonyms"] = strings.Join(antonyms, ", ")
 			}
 		}
-		if len(entry.Translations) > 0 {
+		if len(entry.Translations) > 0 && strings.TrimSpace(candidate.Metadata["translations"]) == "" {
 			candidate.Metadata["translations"] = strings.Join(entry.Translations, ", ")
 		}
-		if len(entry.Examples) > 0 {
+		if len(entry.Examples) > 0 && strings.TrimSpace(candidate.Metadata["sentence"]) == "" {
 			candidate.Metadata["examples"] = strings.Join(entry.Examples, "\n")
 		}
-		if entry.Pronunciation != "" {
+		if entry.Pronunciation != "" && strings.TrimSpace(candidate.Metadata["pronunciation"]) == "" {
 			candidate.Metadata["pronunciation"] = entry.Pronunciation
 		}
 		parts := []string{candidate.Body}
-		if entry.Definition != "" && !strings.Contains(candidate.Body, entry.Definition) {
+		if entry.Definition != "" && !hadDefinition && !strings.Contains(candidate.Body, entry.Definition) {
 			parts = append(parts, entry.Definition)
 		}
-		if len(entry.Examples) > 0 {
+		if len(entry.Examples) > 0 && !hadSentence {
 			parts = append(parts, "Example: "+entry.Examples[0])
 		}
 		candidate.Body = strings.TrimSpace(strings.Join(nonEmpty(parts), "\n\n"))
 	}
-	if values := rhymes[word]; len(values) > 0 {
+	if values := rhymes[word]; len(values) > 0 && strings.TrimSpace(candidate.Metadata["rhymes"]) == "" {
 		candidate.Metadata["rhymes"] = strings.Join(values, ", ")
 	}
 }
@@ -505,30 +572,6 @@ func wordFrequencyPreference(frequency int64) float64 {
 	return 0.25 + 0.75*math.Exp(-distance*distance/0.5)
 }
 
-func wordFrequencyAllowed(frequency int64, spec model.SourceSpec, require bool) bool {
-	if frequency <= 0 {
-		return !require
-	}
-	if spec.MinWordFrequency > 0 && frequency < spec.MinWordFrequency {
-		return false
-	}
-	if spec.MaxWordFrequency > 0 && frequency > spec.MaxWordFrequency {
-		return false
-	}
-	return true
-}
-
-func hasDictionaryWordQuality(candidate model.Candidate) bool {
-	definition := strings.TrimSpace(candidate.Metadata["definition"])
-	if definition == "" {
-		definition = strings.TrimSpace(candidate.Body)
-	}
-	if !isAcceptableDictionaryDefinition(definition) {
-		return false
-	}
-	return wordUtilityWeight(candidate) >= 0.25
-}
-
 func histogramCount(title string, histogram map[string]float64) float64 {
 	normalized := normalizeWord(title)
 	if normalized == "" {
@@ -636,12 +679,6 @@ func (c *CorpusSource) recordToCandidate(index int, record []string) model.Candi
 		quote := field(record, 1)
 		author := field(record, 2)
 		return model.Candidate{SourceID: c.Spec.Path, ItemID: itemID, Title: author, Body: formatQuoteBody(quote, author), Weight: 1 + c.Spec.WeightBias, Metadata: map[string]string{"author": author, "quote": quote}}
-	case "vocab_csv", "vocab":
-		word := field(record, 1)
-		meaning := field(record, 2)
-		sentence := field(record, 3)
-		body := strings.TrimSpace(strings.Join([]string{meaning, sentence}, "\n\n"))
-		return model.Candidate{SourceID: c.Spec.Path, ItemID: itemID, Title: word, Body: body, Weight: 1 + c.Spec.WeightBias, Metadata: map[string]string{"word": word, "meaning": meaning, "sentence": sentence}}
 	default:
 		return model.Candidate{SourceID: c.Spec.Path, ItemID: itemID, Title: field(record, 1), Body: strings.Join(record[1:], "\n"), Weight: 1 + c.Spec.WeightBias}
 	}
@@ -681,10 +718,6 @@ var (
 	geoDefinitionRegex = regexp.MustCompile(`(?i)^(?:(?:a|the|an)\s+)?(?:capital|largest city|city|port|town|province|state|river|mountain|island|country|republic|lake|county|ancient city|village|administrative district|borough|department|kingdom|principality|seaport|peninsula|strait|volcano|sheikhdom|sultanate|emirate|archipelago|atoll|oasis|plateau|gulf|bay|sea|ocean|canal)\s+(?:in|of|on|near)\b|^capital\s+of\s+`)
 
 	bioDefinitionRegex = regexp.MustCompile(`(?i)^(?:(?:United States|American|English|British|French|German|Italian|Spanish|Russian|Greek|Roman|Irish|Scottish|Welsh|Austrian|Polish|Swedish|Norwegian|Danish|Finnish|Dutch|Belgian|Swiss|Canadian|Australian|Chinese|Japanese|Indian|Jewish|Egyptian|Persian|Arab|Hungarian|Czech|Mexican|Brazilian)\s+(?:sociologist|painter|poet|general|physicist|chemist|biologist|author|writer|novelist|mathematician|philosopher|composer|conductor|inventor|educator|statesman|politician|jurist|astronomer|sculptor|dramatist|playwright|architect|naturalist|botanist|zoologist|economist|historian|psychologist|theologian|explorer|archaeologist|physician|surgeon|prizefighter|athlete|swimmer|runner|tennis player|actor|actress|comedian|comedienne|singer|filmmaker|clergyman|abbot|bishop|pope|king|queen|emperor|empress|prince|princess|duke|duchess|monarch|ruler|czar|tsar|president|prime minister)|(?:\d+(?:st|nd|rd|th)\s+)?(?:President|Prime Minister|King|Queen|Emperor|Pope|Baron|Earl|Viscount|Duke|Count|Lord)\s+(?:of|who)|an indigenous person who was born|\((?:Greek|Roman|Norse|Egyptian|Hindu)\s+mythology\)\s+(?:the|a)\s+)`)
-
-	encyclopedicDefinitionRegex = regexp.MustCompile(`(?i)^(?:(?:a|an|the)\s+)?(?:American|British|English|French|German|Italian|Spanish|Russian|Greek|Roman|Chinese|Japanese|Indian|Egyptian|Persian|Mexican|Brazilian|Canadian|Australian)\s+(?:operation|battle|war|city|town|village|river|mountain|island|country|state|county|capital|port|region|lake|sea|ocean|genus|species|family|language|former|native|member|unit|system)\b|\bWorld War\b|^genus\b|^species\b|^family\b|^a genus\b|^a species\b|^a family\b`)
-
-	offensiveDefinitionRegex = regexp.MustCompile(`(?i)\b(?:obscene|offensive|vulgar|derogatory|slang|archaic|obsolete)\b`)
 )
 
 func isProperNounOrBiographicalDefinition(def string) bool {
@@ -709,87 +742,9 @@ func isMultiWordPhrase(text string) bool {
 	return strings.Contains(text, " ") || strings.Contains(text, "_")
 }
 
-func isAcceptableWordShape(word string) bool {
-	word = strings.TrimSpace(word)
-	if len(word) < 4 || len(word) > 15 {
-		return false
-	}
-	for _, r := range word {
-		if !unicode.IsLetter(r) && r != '\'' && r != '-' {
-			return false
-		}
-	}
-	return true
-}
-
-func isAcceptableDictionaryDefinition(def string) bool {
-	def = strings.TrimSpace(def)
-	if len(def) < 15 || len(def) > 240 {
-		return false
-	}
-	if isProperNounOrBiographicalDefinition(def) {
-		return false
-	}
-	if encyclopedicDefinitionRegex.MatchString(def) {
-		return false
-	}
-	if offensiveDefinitionRegex.MatchString(def) {
-		return false
-	}
-	return true
-}
-
-func isProperNounOrBiographicalCandidate(candidate model.Candidate) bool {
-	if meaning, ok := candidate.Metadata["meaning"]; ok && isProperNounOrBiographicalDefinition(meaning) {
-		return true
-	}
-	if def, ok := candidate.Metadata["definition"]; ok && isProperNounOrBiographicalDefinition(def) {
-		return true
-	}
-	if sentence, ok := candidate.Metadata["sentence"]; ok && isProperNounOrBiographicalDefinition(sentence) {
-		return true
-	}
-	if isProperNounOrBiographicalDefinition(candidate.Body) {
-		return true
-	}
-
-	meaning := strings.TrimSpace(candidate.Metadata["meaning"])
-	if meaning == "" {
-		meaning = strings.TrimSpace(candidate.Metadata["definition"])
-	}
-	if meaning == "" {
-		meaning = strings.TrimSpace(candidate.Body)
-	}
-	if meaning != "" {
-		defs := strings.Split(meaning, "; ")
-		allBiographical := true
-		for _, def := range defs {
-			if !isProperNounOrBiographicalDefinition(def) {
-				allBiographical = false
-				break
-			}
-		}
-		if allBiographical {
-			return true
-		}
-	}
-	return false
-}
-
 func shouldSkipCorpusCandidate(candidate model.Candidate, skipWords map[string]struct{}, kind string) bool {
 	if isVocabKind(kind) {
-		if isNumericOrInvalidWord(candidate.Title) {
-			return true
-		}
-		if isMultiWordPhrase(candidate.Title) || !isAcceptableWordShape(candidate.Title) {
-			return true
-		}
-		if word, ok := candidate.Metadata["word"]; ok {
-			if isNumericOrInvalidWord(word) || isMultiWordPhrase(word) || !isAcceptableWordShape(word) {
-				return true
-			}
-		}
-		if isProperNounOrBiographicalCandidate(candidate) {
+		if strings.TrimSpace(candidate.Title) == "" || isNumericOrInvalidWord(candidate.Title) || isMultiWordPhrase(candidate.Title) {
 			return true
 		}
 	}

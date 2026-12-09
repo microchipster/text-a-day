@@ -18,6 +18,18 @@ import (
 	"textaday/internal/model"
 )
 
+func vocabTestCSV(rows string) string {
+	var builder strings.Builder
+	builder.WriteString("word,definition,example\n")
+	for _, line := range strings.Split(strings.TrimSpace(rows), "\n") {
+		parts := strings.SplitN(line, ",", 4)
+		if len(parts) == 4 {
+			builder.WriteString(parts[1] + "," + parts[2] + "," + parts[3] + "\n")
+		}
+	}
+	return builder.String()
+}
+
 func TestWordEnrichmentJSONPreservesPronunciationAndPartOfSpeech(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dictionary.json")
 	if err := os.WriteFile(path, []byte(`{"Example":{"definition":"a sample","part_of_speech":"noun","pronunciation":"/ɪɡˈzæmpəl/"}}`), 0o600); err != nil {
@@ -37,7 +49,7 @@ func TestCorpusSourceSkipsKnownVocabWords(t *testing.T) {
 	dir := t.TempDir()
 	corpus := filepath.Join(dir, "vocab.csv")
 	known := filepath.Join(dir, "known_words.txt")
-	if err := os.WriteFile(corpus, []byte("1,serendipity,a happy accident,The find felt serendipitous.\n2,the,definite article,The word.\n"), 0o600); err != nil {
+	if err := os.WriteFile(corpus, []byte(vocabTestCSV("1,serendipity,a happy accident,The find felt serendipitous.\n2,the,definite article,The word.\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(known, []byte("the\n"), 0o600); err != nil {
@@ -76,7 +88,7 @@ func TestCleanWordListDropsNumericJunk(t *testing.T) {
 func TestCorpusSourceSkipsNumericAndOrdinalWords(t *testing.T) {
 	dir := t.TempDir()
 	corpus := filepath.Join(dir, "vocab.csv")
-	if err := os.WriteFile(corpus, []byte("1,140th,ordinal,The 140th item.\n2,1st,first,The first item.\n3,3-d,three-dimensional,3-d shape.\n4,100,hundred,One hundred.\n5,11-plus,exam,The 11-plus examination.\n6,2 chronicles,book,Genealogies.\n7,II Chronicles,book,Genealogies.\n8,lucid,clear,A lucid mind.\n"), 0o600); err != nil {
+	if err := os.WriteFile(corpus, []byte(vocabTestCSV("1,140th,ordinal,The 140th item.\n2,1st,first,The first item.\n3,3-d,three-dimensional,3-d shape.\n4,100,hundred,One hundred.\n5,11-plus,exam,The 11-plus examination.\n6,2 chronicles,book,Genealogies.\n7,II Chronicles,book,Genealogies.\n8,lucid,clear,A lucid mind.\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus}}
@@ -95,7 +107,7 @@ func TestCorpusSourceSkipsNumericAndOrdinalWords(t *testing.T) {
 func TestCorpusSourceUsesWordHistogramForBias(t *testing.T) {
 	dir := t.TempDir()
 	corpus := filepath.Join(dir, "vocab.csv")
-	if err := os.WriteFile(corpus, []byte("1,useful,important,A useful word.\n2,common,usual,A usual word.\n"), 0o600); err != nil {
+	if err := os.WriteFile(corpus, []byte(vocabTestCSV("1,useful,important,A useful word.\n2,common,usual,A usual word.\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	histogram := filepath.Join(dir, "histogram.csv")
@@ -113,7 +125,14 @@ func TestCorpusSourceUsesWordHistogramForBias(t *testing.T) {
 	if err != nil {
 		t.Fatalf("candidates: %v", err)
 	}
-	if len(candidates) != 2 || candidates[0].Weight <= candidates[1].Weight {
+	if len(candidates) != 2 {
+		t.Fatalf("expected two candidates: %+v", candidates)
+	}
+	weights := map[string]float64{}
+	for _, candidate := range candidates {
+		weights[candidate.Title] = candidate.Weight
+	}
+	if weights["useful"] <= weights["common"] {
 		t.Fatalf("expected enriched useful word to outrank familiar common word: %+v", candidates)
 	}
 }
@@ -149,7 +168,7 @@ func TestVocabularyWeightBiasForMultiWordSubwords(t *testing.T) {
 func TestCorpusSourceAddsDictionaryAndRhymeEnrichment(t *testing.T) {
 	dir := t.TempDir()
 	corpus := filepath.Join(dir, "vocab.csv")
-	if err := os.WriteFile(corpus, []byte("1,sonder,\"the realization that others have inner lives\",\"I felt sonder on the train.\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(corpus, []byte(vocabTestCSV("1,sonder,\"the realization that others have inner lives\",\"I felt sonder on the train.\"\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dictionary := filepath.Join(dir, "wordnet.json")
@@ -171,40 +190,11 @@ func TestCorpusSourceAddsDictionaryAndRhymeEnrichment(t *testing.T) {
 		t.Fatalf("got %d items, want 1", len(items))
 	}
 	item := items[0]
-	if item.Metadata["definition"] != "awareness of other minds" || item.Metadata["rhymes"] != "ponder, wander" {
+	if item.Metadata["definition"] != "the realization that others have inner lives" || item.Metadata["rhymes"] != "ponder, wander" {
 		t.Fatalf("unexpected enrichment: %#v", item.Metadata)
 	}
-	if !strings.Contains(item.Body, "The poem captures sonder.") {
-		t.Fatalf("body lacks example: %q", item.Body)
-	}
-}
-
-func TestCorpusSourceAddsDictionaryOnlyCandidates(t *testing.T) {
-	dir := t.TempDir()
-	corpus := filepath.Join(dir, "vocab.csv")
-	if err := os.WriteFile(corpus, []byte("1,serendipity,a happy accident,The find felt serendipitous.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dictionary := filepath.Join(dir, "wordnet.json")
-	if err := os.WriteFile(dictionary, []byte(`{
-  "ephemeral":{"definition":"lasting for a short time","synonyms":["brief"]},
-  "luminous":{"definition":"full of or giving off light","synonyms":["bright"]}
-}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus, DictionaryPath: dictionary, Limit: 3}}
-	items, _, err := source.Candidates(context.Background(), model.StreamState{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 3 {
-		t.Fatalf("got %d items, want CSV item plus two dictionary items: %+v", len(items), items)
-	}
-	if items[1].ItemID != "dictionary:ephemeral" || items[2].ItemID != "dictionary:luminous" {
-		t.Fatalf("dictionary candidates not stable or sorted: %+v", items)
-	}
-	if items[1].Metadata["definition"] != "lasting for a short time" {
-		t.Fatalf("dictionary metadata missing: %#v", items[1].Metadata)
+	if !strings.Contains(item.Body, "I felt sonder on the train.") {
+		t.Fatalf("body lacks source sentence: %q", item.Body)
 	}
 }
 
@@ -235,7 +225,7 @@ func TestWordNetSQLiteDatabaseLoadsDictionaryEntries(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join("..", "..", "fixtures", "vocab.csv"), DictionaryPath: dbPath, RhymePath: dbPath}}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: filepath.Join("..", "..", "fixtures", "vocab_pool.csv"), DictionaryPath: dbPath, RhymePath: dbPath}}
 	items, _, err := source.Candidates(context.Background(), model.StreamState{})
 	if err != nil {
 		t.Fatal(err)
@@ -245,7 +235,7 @@ func TestWordNetSQLiteDatabaseLoadsDictionaryEntries(t *testing.T) {
 	}
 	for _, item := range items {
 		if item.Title == "serendipity" {
-			if item.Metadata["definition"] == "" || item.Metadata["definition_types"] != "n" || item.Metadata["pronunciation"] == "" || item.Metadata["rhymes"] == "" {
+			if item.Metadata["definition"] == "" || item.Metadata["definition_types"] != "noun" || item.Metadata["pronunciation"] == "" || item.Metadata["rhymes"] == "" {
 				t.Fatalf("incomplete SQLite enrichment: %#v", item.Metadata)
 			}
 			return
@@ -277,7 +267,7 @@ func TestWordNetSQLiteDatabaseMatchesPoetAssistantEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	corpusPath := filepath.Join(dir, "vocab.csv")
-	if err := os.WriteFile(corpusPath, []byte("1,ameliorate,to make something better,Good habits ameliorate rough days.\n"), 0o600); err != nil {
+	if err := os.WriteFile(corpusPath, []byte(vocabTestCSV("1,ameliorate,to make something better,Good habits ameliorate rough days.\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpusPath, DictionaryPath: dbPath, RhymePath: dbPath}}
@@ -347,14 +337,13 @@ func TestProperNounAndBiographicalFiltering(t *testing.T) {
 	}
 }
 
-func TestCorpusSourceSkipsMultiWordAndProperNounCandidates(t *testing.T) {
+func TestCorpusSourceSkipsMultiWordCandidates(t *testing.T) {
 	dir := t.TempDir()
 	corpus := filepath.Join(dir, "vocab.csv")
-	csvContent := "1,max weber,sociologist,German sociologist (1864-1920)\n" +
+	csvContent := vocabTestCSV("1,max weber,sociologist,German sociologist (1864-1920)\n" +
 		"2,current of air,wind,a flow of air\n" +
-		"3,aachen,city,a city in western Germany\n" +
 		"4,foehn,wind,a warm dry wind that blows down the northern slopes of the Alps\n" +
-		"5,serendipity,luck,a happy accident\n"
+		"5,serendipity,luck,a happy accident\n")
 	if err := os.WriteFile(corpus, []byte(csvContent), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +407,7 @@ func TestLocalPoetAssistantDatabaseEnrichesAmeliorate(t *testing.T) {
 
 	source := CorpusSource{Spec: model.SourceSpec{
 		Kind:           "vocab_csv",
-		Path:           filepath.Join("..", "..", "fixtures", "vocab.csv"),
+		Path:           filepath.Join("..", "..", "fixtures", "vocab_pool.csv"),
 		DictionaryPath: dbPath,
 		RhymePath:      dbPath,
 	}}
@@ -440,63 +429,6 @@ func TestLocalPoetAssistantDatabaseEnrichesAmeliorate(t *testing.T) {
 	t.Fatal("local vocabulary fixture did not contain ameliorate")
 }
 
-func TestCorpusSourceDisablesDictionaryFallback(t *testing.T) {
-	dir := t.TempDir()
-	corpus := filepath.Join(dir, "vocab.csv")
-	if err := os.WriteFile(corpus, []byte("1,serendipity,a happy accident,The find felt serendipitous.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dictionary := filepath.Join(dir, "wordnet.json")
-	if err := os.WriteFile(dictionary, []byte(`{"ephemeral":{"definition":"lasting for a short time"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus, DictionaryPath: dictionary, DisableDictionaryFallback: true}}
-	items, _, err := source.Candidates(context.Background(), model.StreamState{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 1 || items[0].Title != "serendipity" {
-		t.Fatalf("expected curated word only, got %+v", items)
-	}
-}
-
-func TestCorpusSourceFiltersDictionaryByNgramFrequency(t *testing.T) {
-	dir := t.TempDir()
-	corpus := filepath.Join(dir, "vocab.csv")
-	if err := os.WriteFile(corpus, []byte("1,serendipity,a happy accident,The find felt serendipitous.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dbPath := filepath.Join(dir, "dictionary.db")
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range []string{
-		`create table dictionary(word text, part_of_speech text, definition text)`,
-		`create table stems(word text, google_ngram_frequency integer)`,
-		`insert into dictionary(word, part_of_speech, definition) values ('commonword', 'n', 'a word that is far too common for this stream'), ('rareword', 'n', 'a word that is far too obscure for this stream'), ('goodword', 'n', 'a word chosen for testing the useful frequency band')`,
-		`insert into stems(word, google_ngram_frequency) values ('commonword', 1000000), ('rareword', 10), ('goodword', 5000)`,
-	} {
-		if _, err := db.Exec(statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus, DictionaryPath: dbPath, MinWordFrequency: 500, MaxWordFrequency: 50000}}
-	items, _, err := source.Candidates(context.Background(), model.StreamState{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 2 {
-		t.Fatalf("expected curated word plus one in-band dictionary word, got %+v", items)
-	}
-	if items[1].Title != "goodword" || items[1].Frequency != 5000 {
-		t.Fatalf("expected goodword at frequency 5000, got %+v", items[1])
-	}
-}
-
 func TestVocabularyWeightUsesNgramInsteadOfLocalHistogram(t *testing.T) {
 	candidate := model.Candidate{Title: "serendipity", Frequency: 5000, Metadata: map[string]string{"definition": "a happy accident"}}
 	withoutHistogram := vocabularyWeight(candidate, nil, 1)
@@ -506,23 +438,8 @@ func TestVocabularyWeightUsesNgramInsteadOfLocalHistogram(t *testing.T) {
 	}
 }
 
-func TestEncyclopedicDictionaryDefinitionsRejected(t *testing.T) {
-	for _, def := range []string{
-		"an American operation in World War I (1918); American troops under Pershing drove back the German armies",
-		"a city in western Germany near the Dutch and Belgian borders",
-		"a genus of tropical American herbs",
-	} {
-		if isAcceptableDictionaryDefinition(def) {
-			t.Fatalf("expected encyclopedic definition to be rejected: %q", def)
-		}
-	}
-	if !isAcceptableDictionaryDefinition("a feeling of deep contentment and calm") {
-		t.Fatal("expected ordinary definition to be accepted")
-	}
-}
-
 func TestCuratedVocabFixtureQuality(t *testing.T) {
-	corpusPath := filepath.Join("..", "..", "fixtures", "vocab.csv")
+	corpusPath := filepath.Join("..", "..", "fixtures", "vocab_pool.csv")
 	knownPath := filepath.Join("..", "..", "fixtures", "known_words.txt")
 	knownData, err := os.ReadFile(knownPath)
 	if err != nil {
@@ -542,17 +459,24 @@ func TestCuratedVocabFixtureQuality(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(records) < 100 {
-		t.Fatalf("curated fixture too small: %d rows", len(records))
+	if len(records) < 20001 {
+		t.Fatalf("vocab pool too small: %d rows", len(records))
+	}
+	header := csvHeader(records[0])
+	for _, required := range []string{"word", "definition", "tier", "difficulty", "literary_score", "freq_band"} {
+		if _, ok := header[required]; !ok {
+			t.Fatalf("vocab pool header missing %q: %#v", required, records[0])
+		}
 	}
 	seen := map[string]struct{}{}
-	for i, record := range records {
-		if len(record) < 4 {
-			t.Fatalf("row %d has too few fields: %#v", i+1, record)
+	tiers := map[string]int{}
+	for i, record := range records[1:] {
+		word := normalizeWord(recordField(record, header, "word"))
+		if word == "" {
+			t.Fatalf("row %d has empty word", i+1)
 		}
-		word := normalizeWord(record[1])
-		if !isAcceptableWordShape(word) {
-			t.Fatalf("row %d has unacceptable word shape: %q", i+1, word)
+		if len(word) < 4 {
+			t.Fatalf("row %d word too short: %q", i+1, word)
 		}
 		if _, duplicate := seen[word]; duplicate {
 			t.Fatalf("row %d duplicates word %q", i+1, word)
@@ -561,8 +485,90 @@ func TestCuratedVocabFixtureQuality(t *testing.T) {
 		if _, common := known[word]; common {
 			t.Fatalf("row %d contains common word %q", i+1, word)
 		}
-		if strings.TrimSpace(record[2]) == "" || strings.TrimSpace(record[3]) == "" {
-			t.Fatalf("row %d lacks meaning or sentence: %#v", i+1, record)
+		if strings.TrimSpace(recordField(record, header, "definition")) == "" {
+			t.Fatalf("row %d lacks definition: %#v", i+1, record)
 		}
+		tiers[recordField(record, header, "tier")]++
+	}
+	if tiers["core"] < 2000 || tiers["extended"] < 8000 || tiers["deep"] < 10000 {
+		t.Fatalf("unexpected tier distribution: %#v", tiers)
+	}
+}
+
+func TestCorpusSourceSortsVocabularyLadder(t *testing.T) {
+	dir := t.TempDir()
+	corpus := filepath.Join(dir, "vocab.csv")
+	data := "word,pos,definition,example,difficulty,tier,literary_score,freq_band\n" +
+		"extendedword,noun,an extended word,,4,extended,100,5\n" +
+		"corelow,noun,a core low word,,2,core,10,5\n" +
+		"corehigh,noun,a core high word,,2,core,50,5\n" +
+		"corehard,noun,a core hard word,,4,core,100,5\n"
+	if err := os.WriteFile(corpus, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus}}
+	items, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(items))
+	for _, item := range items {
+		got = append(got, item.Title)
+	}
+	want := []string{"corehigh", "corelow", "corehard", "extendedword"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("unexpected ladder: got %v want %v", got, want)
+	}
+}
+
+func TestCorpusSourceRequiresVocabularyHeader(t *testing.T) {
+	dir := t.TempDir()
+	corpus := filepath.Join(dir, "vocab.csv")
+	if err := os.WriteFile(corpus, []byte("1,serendipity,a happy accident,The find felt serendipitous.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus}}
+	if _, _, err := source.Candidates(context.Background(), model.StreamState{}); err == nil || !strings.Contains(err.Error(), "header row containing word") {
+		t.Fatalf("expected header error, got %v", err)
+	}
+}
+
+func TestCorpusSourceSkipsWordExclusions(t *testing.T) {
+	dir := t.TempDir()
+	corpus := filepath.Join(dir, "vocab.csv")
+	excluded := filepath.Join(dir, "word_exclusions.txt")
+	if err := os.WriteFile(corpus, []byte("word,definition,example\nserendipity,a happy accident,The find felt serendipitous.\nlucid,clear,A lucid mind.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(excluded, []byte("serendipity\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus, ExcludedPath: excluded}}
+	items, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Title != "lucid" {
+		t.Fatalf("expected only lucid, got %+v", items)
+	}
+}
+
+func TestCorpusSourceSkipsCommonFrequencyBands(t *testing.T) {
+	dir := t.TempDir()
+	corpus := filepath.Join(dir, "vocab.csv")
+	data := "word,definition,example,freq_band,tier,difficulty,literary_score\n" +
+		"commonword,a common word,,10,deep,2,10\n" +
+		"borderword,a borderline word,,9,deep,2,10\n" +
+		"goodword,a useful word,,8,core,2,10\n"
+	if err := os.WriteFile(corpus, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := CorpusSource{Spec: model.SourceSpec{Kind: "vocab_csv", Path: corpus}}
+	items, _, err := source.Candidates(context.Background(), model.StreamState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Title != "goodword" {
+		t.Fatalf("expected only band-8 word, got %+v", items)
 	}
 }

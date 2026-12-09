@@ -67,7 +67,7 @@ func TestDefaultUsesCanonicalLocalPaths(t *testing.T) {
 			t.Fatalf("unexpected quote path %q", stream.Source.Path)
 		}
 		if stream.ID == "word-of-the-day" {
-			if stream.Source.Path != filepath.Join(configDir, "vocab.csv") || stream.Source.DictionaryPath != filepath.Join(configDir, "dictionary.db") || stream.Source.HistogramPath != filepath.Join(configDir, "word_histogram.csv") {
+			if stream.Source.Path != filepath.Join(configDir, "vocab_pool.csv") || stream.Source.KnownWordsPath != filepath.Join(configDir, "known_words.txt") || stream.Source.ExcludedPath != filepath.Join(configDir, "word_exclusions.txt") || stream.Source.DictionaryPath != filepath.Join(configDir, "dictionary.db") {
 				t.Fatalf("word stream is not wired to canonical local paths: %+v", stream.Source)
 			}
 			return

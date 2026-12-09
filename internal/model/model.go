@@ -48,11 +48,6 @@ type SourceSpec struct {
 	RepeatDelayDays int               `json:"repeat_delay_days"`
 	FreshFirst      bool              `json:"fresh_first"`
 	WeightBias      float64           `json:"weight_bias"`
-
-	// DisableDictionaryFallback keeps a vocab stream to its curated CSV rows.
-	DisableDictionaryFallback bool  `json:"disable_dictionary_fallback,omitempty"`
-	MinWordFrequency          int64 `json:"min_word_frequency,omitempty"`
-	MaxWordFrequency          int64 `json:"max_word_frequency,omitempty"`
 }
 
 type SelectionSpec struct {

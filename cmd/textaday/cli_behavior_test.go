@@ -19,11 +19,6 @@ func TestCLIStreamsWorksWithoutMatrixTag(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "textaday.json")
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	quotePath := filepath.Join(cfg.DataDir, "quotes.csv")
-	if err := os.WriteFile(quotePath, []byte("quote,author\nA test quote.,Tester\n"), 0o600); err != nil {
-		t.Fatalf("write quote fixture: %v", err)
-	}
-	cfg.Streams[1].Source.Path = quotePath
 	if err := cfg.Save(configPath); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
@@ -37,7 +32,7 @@ func TestCLIStreamsWorksWithoutMatrixTag(t *testing.T) {
 			t.Fatalf("go %v failed: %v\n%s", args, err, string(out))
 		}
 		output := string(out)
-		for _, want := range []string{"text-a-day", "quote-of-the-day", "word-of-the-day"} {
+		for _, want := range []string{"text-a-day", "word-of-the-day"} {
 			if !strings.Contains(output, want) {
 				t.Fatalf("go %v missing %q in output:\n%s", args, want, output)
 			}

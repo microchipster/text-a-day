@@ -22,6 +22,8 @@ feeds, optionally run through AI enrichment.
   Matrix posting, and presentation.
 - `examples/config.yaml` - annotated sample configuration.
 - `docs/` - backlog notes and the backlog methodology.
+- `tools/vocabseed/` - one-time sidecar that generates the 20,000-word seed
+  pool in `fixtures/vocab_pool.csv`; not part of the bot runtime.
 
 ## Build
 

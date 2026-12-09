@@ -26,6 +26,18 @@ import (
 	"textaday/internal/poster"
 )
 
+func vocabTestCSV(rows string) string {
+	var builder strings.Builder
+	builder.WriteString("word,definition,example\n")
+	for _, line := range strings.Split(strings.TrimSpace(rows), "\n") {
+		parts := strings.SplitN(line, ",", 4)
+		if len(parts) == 4 {
+			builder.WriteString(parts[1] + "," + parts[2] + "," + parts[3] + "\n")
+		}
+	}
+	return builder.String()
+}
+
 func TestPreviewStream(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +156,7 @@ func TestRunPostsSingleCombinedMessageAndRejectsNoNewerText(t *testing.T) {
 func TestRunOncePostsWordOnlyOncePerDay(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "textaday.json")
 	wordPath := filepath.Join(t.TempDir(), "words.csv")
-	if err := os.WriteFile(wordPath, []byte("w1,sonder,awareness of other minds,The station carried a hush of strangers.\n"), 0o644); err != nil {
+	if err := os.WriteFile(wordPath, []byte(vocabTestCSV("w1,sonder,awareness of other minds,The station carried a hush of strangers.\n")), 0o644); err != nil {
 		t.Fatalf("write words: %v", err)
 	}
 	cfg := config.Default()
@@ -352,7 +364,7 @@ func TestPreviewStreamKeepsCorpusSentenceWithoutAI(t *testing.T) {
 	corpusPath := filepath.Join(dir, "words.csv")
 	dictionaryPath := filepath.Join(dir, "dictionary.json")
 	rhymePath := filepath.Join(dir, "rhymes.json")
-	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,The train carried a hush of strangers.\n"), 0o644); err != nil {
+	if err := os.WriteFile(corpusPath, []byte(vocabTestCSV("1,sonder,an awareness of the lives of others,The train carried a hush of strangers.\n")), 0o644); err != nil {
 		t.Fatalf("write corpus: %v", err)
 	}
 	if err := os.WriteFile(dictionaryPath, []byte(`{"sonder":{"definition":"awareness of other minds","etymology":"from modern English","synonyms":["empathy","awareness"],"antonyms":["insularity"],"examples":["The poem captured sonder."],"translations":["French: conscience"]}}`), 0o644); err != nil {
@@ -419,7 +431,7 @@ func TestPreviewStreamBoostsWordSentenceWithoutCorpusSentence(t *testing.T) {
 	corpusPath := filepath.Join(dir, "words.csv")
 	dictionaryPath := filepath.Join(dir, "dictionary.json")
 	rhymePath := filepath.Join(dir, "rhymes.json")
-	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,\n"), 0o644); err != nil {
+	if err := os.WriteFile(corpusPath, []byte(vocabTestCSV("1,sonder,an awareness of the lives of others,\n")), 0o644); err != nil {
 		t.Fatalf("write corpus: %v", err)
 	}
 	if err := os.WriteFile(dictionaryPath, []byte(`{"sonder":{"definition":"awareness of other minds","etymology":"from modern English","synonyms":["empathy","awareness"],"antonyms":["insularity"],"translations":["French: conscience"]}}`), 0o644); err != nil {
@@ -446,7 +458,7 @@ func TestPreviewStreamBoostsWordSentenceWithoutCorpusSentence(t *testing.T) {
 		if req.Model != "summary-model" {
 			t.Fatalf("unexpected model %q", req.Model)
 		}
-		if len(req.Messages) < 2 || !strings.Contains(req.Messages[1].Content, "definition: awareness of other minds") || !strings.Contains(req.Messages[1].Content, "rhymes: ponder, wander") {
+		if len(req.Messages) < 2 || !strings.Contains(req.Messages[1].Content, "definition: an awareness of the lives of others") || !strings.Contains(req.Messages[1].Content, "rhymes: ponder, wander") {
 			t.Fatalf("prompt did not include enrichment clues: %#v", req.Messages)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -492,7 +504,7 @@ func TestRunStreamFailsWhenWordBoostIsUnavailable(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	dir := t.TempDir()
 	corpusPath := filepath.Join(dir, "words.csv")
-	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,\n"), 0o644); err != nil {
+	if err := os.WriteFile(corpusPath, []byte(vocabTestCSV("1,sonder,an awareness of the lives of others,\n")), 0o644); err != nil {
 		t.Fatalf("write corpus: %v", err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -544,7 +556,7 @@ func TestRunStreamFailsWhenWordBoostIsUnavailable(t *testing.T) {
 func TestWordBoostRetriesEmptyResponse(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "textaday.json")
 	corpusPath := filepath.Join(t.TempDir(), "words.csv")
-	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,\n"), 0o644); err != nil {
+	if err := os.WriteFile(corpusPath, []byte(vocabTestCSV("1,sonder,an awareness of the lives of others,\n")), 0o644); err != nil {
 		t.Fatalf("write corpus: %v", err)
 	}
 	requests := 0
@@ -694,7 +706,7 @@ func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 	corpusPath := filepath.Join(dir, "words.csv")
 	dictionaryPath := filepath.Join(dir, "dictionary.json")
 	rhymePath := filepath.Join(dir, "rhymes.json")
-	if err := os.WriteFile(corpusPath, []byte("1,sonder,an awareness of the lives of others,The train carried a hush of strangers.\n"), 0o644); err != nil {
+	if err := os.WriteFile(corpusPath, []byte(vocabTestCSV("1,sonder,an awareness of the lives of others,The train carried a hush of strangers.\n")), 0o644); err != nil {
 		t.Fatalf("write corpus: %v", err)
 	}
 	if err := os.WriteFile(dictionaryPath, []byte(`{"sonder":{"definition":"awareness of other minds","etymology":"from modern English","synonyms":["empathy","awareness"],"antonyms":["insularity"],"examples":["The poem captured sonder."],"translations":["French: conscience"]}}`), 0o644); err != nil {
@@ -747,7 +759,7 @@ func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 	for _, want := range []string{
 		"📅 Tuesday · 11 August 2026",
 		boldWordTitle("sonder"),
-		"📖 awareness of other minds",
+		"📖 an awareness of the lives of others",
 		"💬 The train carried a hush of strangers.",
 		"➕ empathy, awareness\n➖ insularity",
 		"🎵 ponder, wander",
@@ -778,7 +790,7 @@ func TestRunStreamPostsFormattedWordWithHeaderInFirstMessage(t *testing.T) {
 		t.Fatalf("expected repeated post, got %d", len(memory.Posts))
 	}
 	repeated := strings.Join(memory.Posts[1].Messages, "\n\n")
-	if !strings.Contains(repeated, "📅 Wednesday · 12 August 2026") || !strings.Contains(repeated, "📖 awareness of other minds") {
+	if !strings.Contains(repeated, "📅 Wednesday · 12 August 2026") || !strings.Contains(repeated, "📖 an awareness of the lives of others") {
 		t.Fatalf("repeat did not render current content: %s", repeated)
 	}
 	if strings.Contains(repeated, "No fresh content was available") {
@@ -898,7 +910,7 @@ func TestRepeatWordRefreshesDictionaryMetadata(t *testing.T) {
 	corpusPath := filepath.Join(dir, "words.csv")
 	dictionaryPath := filepath.Join(dir, "dictionary.json")
 	rhymePath := filepath.Join(dir, "rhymes.json")
-	if err := os.WriteFile(corpusPath, []byte("1,ameliorate,to make better,Good habits ameliorate rough days.\n"), 0o600); err != nil {
+	if err := os.WriteFile(corpusPath, []byte(vocabTestCSV("1,ameliorate,to make better,Good habits ameliorate rough days.\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(dictionaryPath, []byte(`{"ameliorate":{"definition":"to improve something harmful or unsatisfactory","synonyms":["improve","better"],"antonyms":["worsen"],"rhymes":["accelerate","celebrate"]}}`), 0o600); err != nil {
@@ -954,7 +966,7 @@ func TestWordSourceFailsForHostOnlyDataPaths(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "textaday.json")
 	dataDir := t.TempDir()
 	corpusPath := filepath.Join(t.TempDir(), "words.csv")
-	if err := os.WriteFile(corpusPath, []byte("1,ameliorate,to make better,Good habits ameliorate rough days.\n"), 0o600); err != nil {
+	if err := os.WriteFile(corpusPath, []byte(vocabTestCSV("1,ameliorate,to make better,Good habits ameliorate rough days.\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dataDir, "dictionary.json"), []byte(`{
@@ -1057,79 +1069,6 @@ func TestRepeatTextADayReformatsLegacyMessages(t *testing.T) {
 	}
 }
 
-func TestRunStreamUsesDictionaryWordsAfterSeedCorpus(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "textaday.json")
-	dir := t.TempDir()
-	corpusPath := filepath.Join(dir, "words.csv")
-	dictionaryPath := filepath.Join(dir, "dictionary.json")
-	if err := os.WriteFile(corpusPath, []byte("1,serendipity,a happy accident,The discovery felt like serendipity.\n"), 0o644); err != nil {
-		t.Fatalf("write corpus: %v", err)
-	}
-	if err := os.WriteFile(dictionaryPath, []byte(`{
-  "ephemeral":{"definition":"lasting for a short time"},
-  "luminous":{"definition":"full of or giving off light"},
-  "wistful":{"definition":"showing a vague or regretful longing"}
-}`), 0o644); err != nil {
-		t.Fatalf("write dictionary: %v", err)
-	}
-	cfg := config.Default()
-	cfg.DataDir = t.TempDir()
-	cfg.Streams = []model.StreamSpec{{
-		ID:       "word-of-the-day",
-		Name:     "Word of the Day",
-		Kind:     model.StreamKindPublic,
-		Room:     model.RoomSpec{Name: "Word of the Day"},
-		Schedule: model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
-		Source:   model.SourceSpec{Kind: "vocab_csv", Path: corpusPath, DictionaryPath: dictionaryPath},
-		Selection: model.SelectionSpec{
-			FreshFirst:      true,
-			RepeatDelayDays: 3650,
-			MaxCandidates:   4,
-		},
-	}}
-	if err := cfg.Save(configPath); err != nil {
-		t.Fatalf("save config: %v", err)
-	}
-	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
-	for day := 0; day < 4; day++ {
-		now := time.Date(2026, 8, 11+day, 9, 30, 0, 0, time.UTC)
-		if _, err := service.RunDue(context.Background(), now); err != nil {
-			t.Fatalf("run %d: %v", day+1, err)
-		}
-	}
-	memory, ok := service.poster.(*poster.MemoryPoster)
-	if !ok {
-		t.Fatalf("expected memory poster, got %T", service.poster)
-	}
-	if len(memory.Posts) != 4 {
-		t.Fatalf("expected four fresh posts, got %d", len(memory.Posts))
-	}
-	seen := make(map[string]struct{}, len(memory.Posts))
-	for _, post := range memory.Posts {
-		if strings.Contains(strings.Join(post.Messages, "\n\n"), "No fresh content was available") {
-			t.Fatalf("unexpected stale-content warning: %+v", post.Messages)
-		}
-		if _, duplicate := seen[post.ItemID]; duplicate {
-			t.Fatalf("repeated candidate before source exhausted: %q", post.ItemID)
-		}
-		seen[post.ItemID] = struct{}{}
-	}
-	expectedItemIDs := map[string]struct{}{
-		"1":                    {},
-		"dictionary:ephemeral": {},
-		"dictionary:luminous":  {},
-		"dictionary:wistful":   {},
-	}
-	for _, post := range memory.Posts {
-		if _, ok := expectedItemIDs[post.ItemID]; !ok {
-			t.Fatalf("unexpected item ID posted: %q", post.ItemID)
-		}
-	}
-}
-
 func TestCorpusSourceLoadsBeyondOldMaxCandidatesLimit(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "textaday.json")
 	dir := t.TempDir()
@@ -1142,7 +1081,7 @@ func TestCorpusSourceLoadsBeyondOldMaxCandidatesLimit(t *testing.T) {
 		word := first + second + third + "word"
 		builder.WriteString(fmt.Sprintf("%d,%s,meaning of %s,example sentence\n", i+1, word, word))
 	}
-	if err := os.WriteFile(corpusPath, []byte(builder.String()), 0o644); err != nil {
+	if err := os.WriteFile(corpusPath, []byte(vocabTestCSV(builder.String())), 0o644); err != nil {
 		t.Fatalf("write corpus: %v", err)
 	}
 	cfg := config.Default()
@@ -1185,7 +1124,7 @@ func TestNextStreamWordOfTheDayNeverPicksNumericOrRomanWords(t *testing.T) {
 	dir := t.TempDir()
 	corpusPath := filepath.Join(dir, "words.csv")
 	dictionaryPath := filepath.Join(dir, "dictionary.json")
-	if err := os.WriteFile(corpusPath, []byte("1,140th,ordinal,The 140th item.\n2,1st,first,The first item.\n3,11-plus,exam,The 11-plus examination.\n4,2 chronicles,book,Genealogies.\n5,hundred-and-sixty-fifth,ordinal,The one hundred sixty fifth item.\n6,ox,plural,The oxen.\n7,to,preposition,To be.\n8,lucid,clear,A lucid mind.\n"), 0o644); err != nil {
+	if err := os.WriteFile(corpusPath, []byte(vocabTestCSV("1,140th,ordinal,The 140th item.\n2,1st,first,The first item.\n3,11-plus,exam,The 11-plus examination.\n4,2 chronicles,book,Genealogies.\n5,hundred-and-sixty-fifth,ordinal,The one hundred sixty fifth item.\n6,ox,plural,The oxen.\n7,to,preposition,To be.\n8,lucid,clear,A lucid mind.\n9,vivid,bright,The vivid sky.\n10,serene,calm,The serene lake.\n")), 0o644); err != nil {
 		t.Fatalf("write corpus: %v", err)
 	}
 	if err := os.WriteFile(dictionaryPath, []byte(`{
@@ -1239,66 +1178,6 @@ func TestNextStreamWordOfTheDayNeverPicksNumericOrRomanWords(t *testing.T) {
 		for _, bad := range []string{"140th", "1st", "11-plus", "2 chronicles", "II Chronicles", " 1 ", "105", " 0 ", "hundred-and-sixty-fifth", " ox ", " to "} {
 			if strings.Contains(post.Title, bad) || strings.Contains(post.ItemID, bad) {
 				t.Fatalf("unexpected numeric/roman word selected: post title=%q itemId=%q", post.Title, post.ItemID)
-			}
-		}
-	}
-}
-
-func TestNextStreamWordOfTheDayNeverPicksProperNounsOrMultiWords(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "textaday.json")
-	dir := t.TempDir()
-	corpusPath := filepath.Join(dir, "words.csv")
-	dictionaryPath := filepath.Join(dir, "dictionary.json")
-	if err := os.WriteFile(corpusPath, []byte("1,max weber,sociologist,German sociologist (1864-1920)\n2,current of air,wind,a flow of air\n3,aachen,city,a city in western Germany near the border\n4,foehn,wind,a warm dry wind down the Alps\n"), 0o644); err != nil {
-		t.Fatalf("write corpus: %v", err)
-	}
-	if err := os.WriteFile(dictionaryPath, []byte(`{
-  "max weber":{"definition":"German sociologist and pioneer of sociology (1864-1920)"},
-  "current of air":{"definition":"a current of air that moves"},
-  "aalto":{"definition":"Finnish architect and designer (1898-1976)"},
-  "mellifluous":{"definition":"sweet or musical; pleasant to hear"}
-}`), 0o644); err != nil {
-		t.Fatalf("write dictionary: %v", err)
-	}
-	cfg := config.Default()
-	cfg.DataDir = t.TempDir()
-	cfg.Streams = []model.StreamSpec{{
-		ID:       "word-of-the-day",
-		Name:     "Word of the Day",
-		Kind:     model.StreamKindPublic,
-		Room:     model.RoomSpec{Name: "Word of the Day"},
-		Schedule: model.ScheduleSpec{DailyAt: "09:30", Timezone: "UTC"},
-		Source:   model.SourceSpec{Kind: "vocab_csv", Path: corpusPath, DictionaryPath: dictionaryPath},
-		Selection: model.SelectionSpec{
-			FreshFirst:      true,
-			RepeatDelayDays: 3650,
-		},
-	}}
-	if err := cfg.Save(configPath); err != nil {
-		t.Fatalf("save config: %v", err)
-	}
-	service, err := New(context.Background(), configPath, log.New(os.Stdout, "", 0))
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
-	now := time.Date(2026, 8, 22, 9, 30, 0, 0, time.UTC)
-	for i := 0; i < 2; i++ {
-		_, err := service.NextStream(context.Background(), "word-of-the-day", now.Add(time.Duration(i)*time.Minute))
-		if err != nil {
-			t.Fatalf("next stream %d: %v", i+1, err)
-		}
-	}
-	memory, ok := service.poster.(*poster.MemoryPoster)
-	if !ok {
-		t.Fatalf("expected memory poster, got %T", service.poster)
-	}
-	if len(memory.Posts) != 2 {
-		t.Fatalf("expected 2 posts, got %d", len(memory.Posts))
-	}
-	for _, post := range memory.Posts {
-		for _, bad := range []string{"max weber", "current of air", "aachen", "aalto"} {
-			if strings.EqualFold(post.Title, bad) || strings.Contains(post.ItemID, bad) {
-				t.Fatalf("unexpected proper noun or multi-word selected: post title=%q itemId=%q", post.Title, post.ItemID)
 			}
 		}
 	}

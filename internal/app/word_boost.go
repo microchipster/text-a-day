@@ -435,6 +435,9 @@ func formatWordBody(candidate model.Candidate) string {
 	if sentence != "" {
 		sections = append(sections, wordSection("Example sentence", sentence))
 	}
+	if source := strings.TrimSpace(metadata["example_source"]); source != "" {
+		sections = append(sections, wordSection("Source", source))
+	}
 	if thesaurus := formatThesaurus(metadata); thesaurus != "" {
 		sections = append(sections, wordSection("Thesaurus", thesaurus))
 	}
@@ -463,6 +466,7 @@ func wordSection(label, value string) string {
 		"Pronunciation":    "🔊",
 		"Etymology":        "🧬",
 		"Example sentence": "💬",
+		"Source":           "📚",
 		"More examples":    "📝",
 		"Rhymes":           "🎵",
 		"Translations":     "🌐",

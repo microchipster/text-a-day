@@ -1,0 +1,596 @@
+{
+  "wordnet": {
+    "url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/wordnet.zip",
+    "sha256": "cbda5ea6eef7f36a97a43d4a75f85e07fccbb4f23657d27b4ccbc93e2646ab59",
+    "license": "WordNet 3.0 License (Princeton University)",
+    "version": "3.0"
+  },
+  "gutenberg": {
+    "license": "Public domain (US)",
+    "url_template": "https://www.gutenberg.org/cache/epub/{id}/pg{id}.txt",
+    "books": [
+      {
+        "id": 1342,
+        "title": "Pride and Prejudice",
+        "author": "Jane Austen",
+        "year": 1813
+      },
+      {
+        "id": 161,
+        "title": "Sense and Sensibility",
+        "author": "Jane Austen",
+        "year": 1811
+      },
+      {
+        "id": 158,
+        "title": "Emma",
+        "author": "Jane Austen",
+        "year": 1815
+      },
+      {
+        "id": 105,
+        "title": "Persuasion",
+        "author": "Jane Austen",
+        "year": 1817
+      },
+      {
+        "id": 121,
+        "title": "Northanger Abbey",
+        "author": "Jane Austen",
+        "year": 1817
+      },
+      {
+        "id": 98,
+        "title": "A Tale of Two Cities",
+        "author": "Charles Dickens",
+        "year": 1859
+      },
+      {
+        "id": 1400,
+        "title": "Great Expectations",
+        "author": "Charles Dickens",
+        "year": 1861
+      },
+      {
+        "id": 1023,
+        "title": "Bleak House",
+        "author": "Charles Dickens",
+        "year": 1853
+      },
+      {
+        "id": 766,
+        "title": "David Copperfield",
+        "author": "Charles Dickens",
+        "year": 1850
+      },
+      {
+        "id": 730,
+        "title": "Oliver Twist",
+        "author": "Charles Dickens",
+        "year": 1838
+      },
+      {
+        "id": 786,
+        "title": "Hard Times",
+        "author": "Charles Dickens",
+        "year": 1854
+      },
+      {
+        "id": 2701,
+        "title": "Moby-Dick",
+        "author": "Herman Melville",
+        "year": 1851
+      },
+      {
+        "id": 33,
+        "title": "The Scarlet Letter",
+        "author": "Nathaniel Hawthorne",
+        "year": 1850
+      },
+      {
+        "id": 77,
+        "title": "The House of the Seven Gables",
+        "author": "Nathaniel Hawthorne",
+        "year": 1851
+      },
+      {
+        "id": 1260,
+        "title": "Jane Eyre",
+        "author": "Charlotte Brontë",
+        "year": 1847
+      },
+      {
+        "id": 768,
+        "title": "Wuthering Heights",
+        "author": "Emily Brontë",
+        "year": 1847
+      },
+      {
+        "id": 969,
+        "title": "The Tenant of Wildfell Hall",
+        "author": "Anne Brontë",
+        "year": 1848
+      },
+      {
+        "id": 145,
+        "title": "Middlemarch",
+        "author": "George Eliot",
+        "year": 1871
+      },
+      {
+        "id": 550,
+        "title": "Silas Marner",
+        "author": "George Eliot",
+        "year": 1861
+      },
+      {
+        "id": 507,
+        "title": "Adam Bede",
+        "author": "George Eliot",
+        "year": 1859
+      },
+      {
+        "id": 209,
+        "title": "The Turn of the Screw",
+        "author": "Henry James",
+        "year": 1898
+      },
+      {
+        "id": 432,
+        "title": "The Ambassadors",
+        "author": "Henry James",
+        "year": 1903
+      },
+      {
+        "id": 208,
+        "title": "Daisy Miller",
+        "author": "Henry James",
+        "year": 1878
+      },
+      {
+        "id": 211,
+        "title": "The Aspern Papers",
+        "author": "Henry James",
+        "year": 1888
+      },
+      {
+        "id": 219,
+        "title": "Heart of Darkness",
+        "author": "Joseph Conrad",
+        "year": 1899
+      },
+      {
+        "id": 974,
+        "title": "The Secret Agent",
+        "author": "Joseph Conrad",
+        "year": 1907
+      },
+      {
+        "id": 220,
+        "title": "The Secret Sharer",
+        "author": "Joseph Conrad",
+        "year": 1910
+      },
+      {
+        "id": 120,
+        "title": "Treasure Island",
+        "author": "Robert Louis Stevenson",
+        "year": 1883
+      },
+      {
+        "id": 43,
+        "title": "Strange Case of Dr Jekyll and Mr Hyde",
+        "author": "Robert Louis Stevenson",
+        "year": 1886
+      },
+      {
+        "id": 174,
+        "title": "The Picture of Dorian Gray",
+        "author": "Oscar Wilde",
+        "year": 1890
+      },
+      {
+        "id": 844,
+        "title": "The Importance of Being Earnest",
+        "author": "Oscar Wilde",
+        "year": 1895
+      },
+      {
+        "id": 76,
+        "title": "Adventures of Huckleberry Finn",
+        "author": "Mark Twain",
+        "year": 1884
+      },
+      {
+        "id": 74,
+        "title": "The Adventures of Tom Sawyer",
+        "author": "Mark Twain",
+        "year": 1876
+      },
+      {
+        "id": 86,
+        "title": "A Connecticut Yankee in King Arthur's Court",
+        "author": "Mark Twain",
+        "year": 1889
+      },
+      {
+        "id": 2147,
+        "title": "The Works of Edgar Allan Poe, Volume 1",
+        "author": "Edgar Allan Poe",
+        "year": 1903
+      },
+      {
+        "id": 2148,
+        "title": "The Works of Edgar Allan Poe, Volume 2",
+        "author": "Edgar Allan Poe",
+        "year": 1903
+      },
+      {
+        "id": 2149,
+        "title": "The Works of Edgar Allan Poe, Volume 3",
+        "author": "Edgar Allan Poe",
+        "year": 1903
+      },
+      {
+        "id": 2150,
+        "title": "The Works of Edgar Allan Poe, Volume 4",
+        "author": "Edgar Allan Poe",
+        "year": 1903
+      },
+      {
+        "id": 12242,
+        "title": "Poems",
+        "author": "Emily Dickinson",
+        "year": 1890,
+        "poetry": true
+      },
+      {
+        "id": 1322,
+        "title": "Leaves of Grass",
+        "author": "Walt Whitman",
+        "year": 1855,
+        "poetry": true
+      },
+      {
+        "id": 23684,
+        "title": "Poems Published in 1820",
+        "author": "John Keats",
+        "year": 1820,
+        "poetry": true
+      },
+      {
+        "id": 4800,
+        "title": "Complete Poetical Works",
+        "author": "Percy Bysshe Shelley",
+        "year": 1839,
+        "poetry": true
+      },
+      {
+        "id": 9622,
+        "title": "Lyrical Ballads",
+        "author": "William Wordsworth",
+        "year": 1798,
+        "poetry": true
+      },
+      {
+        "id": 8601,
+        "title": "The Early Poems",
+        "author": "Alfred Lord Tennyson",
+        "year": 1830,
+        "poetry": true
+      },
+      {
+        "id": 16376,
+        "title": "Shorter Poems",
+        "author": "Robert Browning",
+        "year": 1890,
+        "poetry": true
+      },
+      {
+        "id": 100,
+        "title": "The Complete Works of William Shakespeare",
+        "author": "William Shakespeare",
+        "year": 1623,
+        "poetry": true
+      },
+      {
+        "id": 1041,
+        "title": "Shakespeare's Sonnets",
+        "author": "William Shakespeare",
+        "year": 1609,
+        "poetry": true
+      },
+      {
+        "id": 779,
+        "title": "Doctor Faustus",
+        "author": "Christopher Marlowe",
+        "year": 1604,
+        "poetry": true
+      },
+      {
+        "id": 1934,
+        "title": "Songs of Innocence and of Experience",
+        "author": "William Blake",
+        "year": 1794,
+        "poetry": true
+      },
+      {
+        "id": 5720,
+        "title": "A Shropshire Lad",
+        "author": "A. E. Housman",
+        "year": 1896,
+        "poetry": true
+      },
+      {
+        "id": 20,
+        "title": "Paradise Lost",
+        "author": "John Milton",
+        "year": 1667,
+        "poetry": true
+      },
+      {
+        "id": 19,
+        "title": "The Song of Hiawatha",
+        "author": "Henry Wadsworth Longfellow",
+        "year": 1855,
+        "poetry": true
+      },
+      {
+        "id": 11,
+        "title": "Alice's Adventures in Wonderland",
+        "author": "Lewis Carroll",
+        "year": 1865
+      },
+      {
+        "id": 12,
+        "title": "Through the Looking-Glass",
+        "author": "Lewis Carroll",
+        "year": 1871
+      },
+      {
+        "id": 13,
+        "title": "The Hunting of the Snark",
+        "author": "Lewis Carroll",
+        "year": 1876
+      },
+      {
+        "id": 16,
+        "title": "Peter Pan",
+        "author": "J. M. Barrie",
+        "year": 1911
+      },
+      {
+        "id": 23,
+        "title": "Narrative of the Life of Frederick Douglass",
+        "author": "Frederick Douglass",
+        "year": 1845
+      },
+      {
+        "id": 24,
+        "title": "O Pioneers!",
+        "author": "Willa Cather",
+        "year": 1913
+      },
+      {
+        "id": 27,
+        "title": "Far from the Madding Crowd",
+        "author": "Thomas Hardy",
+        "year": 1874
+      },
+      {
+        "id": 110,
+        "title": "Tess of the d'Urbervilles",
+        "author": "Thomas Hardy",
+        "year": 1891
+      },
+      {
+        "id": 153,
+        "title": "Jude the Obscure",
+        "author": "Thomas Hardy",
+        "year": 1895
+      },
+      {
+        "id": 122,
+        "title": "The Return of the Native",
+        "author": "Thomas Hardy",
+        "year": 1878
+      },
+      {
+        "id": 143,
+        "title": "The Mayor of Casterbridge",
+        "author": "Thomas Hardy",
+        "year": 1886
+      },
+      {
+        "id": 224,
+        "title": "A Pair of Blue Eyes",
+        "author": "Thomas Hardy",
+        "year": 1873
+      },
+      {
+        "id": 32,
+        "title": "Herland",
+        "author": "Charlotte Perkins Gilman",
+        "year": 1915
+      },
+      {
+        "id": 35,
+        "title": "The Time Machine",
+        "author": "H. G. Wells",
+        "year": 1895
+      },
+      {
+        "id": 36,
+        "title": "The War of the Worlds",
+        "author": "H. G. Wells",
+        "year": 1898
+      },
+      {
+        "id": 21,
+        "title": "Aesop's Fables",
+        "author": "Aesop",
+        "year": -600
+      },
+      {
+        "id": 31,
+        "title": "Plays of Sophocles",
+        "author": "Sophocles",
+        "year": -430
+      },
+      {
+        "id": 599,
+        "title": "Vanity Fair",
+        "author": "William Makepeace Thackeray",
+        "year": 1848
+      },
+      {
+        "id": 3409,
+        "title": "Barchester Towers",
+        "author": "Anthony Trollope",
+        "year": 1857
+      },
+      {
+        "id": 84,
+        "title": "Frankenstein",
+        "author": "Mary Wollstonecraft Shelley",
+        "year": 1818
+      },
+      {
+        "id": 345,
+        "title": "Dracula",
+        "author": "Bram Stoker",
+        "year": 1897
+      },
+      {
+        "id": 940,
+        "title": "The Last of the Mohicans",
+        "author": "James Fenimore Cooper",
+        "year": 1826
+      },
+      {
+        "id": 160,
+        "title": "The Awakening",
+        "author": "Kate Chopin",
+        "year": 1899
+      },
+      {
+        "id": 284,
+        "title": "The House of Mirth",
+        "author": "Edith Wharton",
+        "year": 1905
+      },
+      {
+        "id": 215,
+        "title": "The Call of the Wild",
+        "author": "Jack London",
+        "year": 1903
+      },
+      {
+        "id": 73,
+        "title": "The Red Badge of Courage",
+        "author": "Stephen Crane",
+        "year": 1895
+      },
+      {
+        "id": 205,
+        "title": "Walden",
+        "author": "Henry David Thoreau",
+        "year": 1854
+      },
+      {
+        "id": 16643,
+        "title": "Essays",
+        "author": "Ralph Waldo Emerson",
+        "year": 1841
+      },
+      {
+        "id": 4276,
+        "title": "North and South",
+        "author": "Elizabeth Gaskell",
+        "year": 1855
+      },
+      {
+        "id": 221,
+        "title": "The Return of Sherlock Holmes",
+        "author": "Arthur Conan Doyle",
+        "year": 1905
+      },
+      {
+        "id": 222,
+        "title": "The Moon and Sixpence",
+        "author": "W. Somerset Maugham",
+        "year": 1919
+      },
+      {
+        "id": 223,
+        "title": "The Wisdom of Father Brown",
+        "author": "G. K. Chesterton",
+        "year": 1914
+      },
+      {
+        "id": 225,
+        "title": "At the Back of the North Wind",
+        "author": "George MacDonald",
+        "year": 1871
+      },
+      {
+        "id": 236,
+        "title": "The Jungle Book",
+        "author": "Rudyard Kipling",
+        "year": 1894
+      },
+      {
+        "id": 233,
+        "title": "Sister Carrie",
+        "author": "Theodore Dreiser",
+        "year": 1900
+      },
+      {
+        "id": 234,
+        "title": "Child Christopher and Goldilind the Fair",
+        "author": "William Morris",
+        "year": 1895
+      },
+      {
+        "id": 217,
+        "title": "Sons and Lovers",
+        "author": "D. H. Lawrence",
+        "year": 1913
+      },
+      {
+        "id": 207,
+        "title": "The Spell of the Yukon",
+        "author": "Robert W. Service",
+        "year": 1907,
+        "poetry": true
+      },
+      {
+        "id": 213,
+        "title": "The Man from Snowy River",
+        "author": "A. B. Paterson",
+        "year": 1895,
+        "poetry": true
+      },
+      {
+        "id": 238,
+        "title": "Dear Enemy",
+        "author": "Jean Webster",
+        "year": 1915
+      },
+      {
+        "id": 228,
+        "title": "The Aeneid",
+        "author": "Virgil (trans. John Dryden)",
+        "year": 1697,
+        "poetry": true
+      },
+      {
+        "id": 232,
+        "title": "The Georgics",
+        "author": "Virgil (trans. John Dryden)",
+        "year": 1697,
+        "poetry": true
+      }
+    ]
+  }
+}

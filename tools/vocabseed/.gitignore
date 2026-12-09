@@ -1,0 +1,4 @@
+# Sidecar caches and local downloads. Never commit these.
+.cache/
+out/
+__pycache__/
