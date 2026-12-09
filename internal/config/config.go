@@ -36,6 +36,8 @@ type Config struct {
 	QuoteAIAPIKey            string             `json:"quote_ai_api_key,omitempty"`
 	QuoteAIModels            []string           `json:"quote_ai_models,omitempty"`
 	QuoteAIURLs              []string           `json:"quote_ai_urls,omitempty"`
+	TrendsURL                string             `json:"trends_url,omitempty"`
+	TrendsToken              string             `json:"trends_token,omitempty"`
 	Streams                  []model.StreamSpec `json:"streams"`
 }
 
@@ -204,6 +206,9 @@ func (c Config) Validate() error {
 		if len(c.QuoteURLs()) == 0 {
 			return errors.New("quote AI URL must be configured when API key is set")
 		}
+	}
+	if (strings.TrimSpace(c.TrendsURL) == "") != (strings.TrimSpace(c.TrendsToken) == "") {
+		return errors.New("trends URL and token must be configured together")
 	}
 	if c.MatrixEnabled() {
 		if strings.TrimSpace(c.MatrixUserID) == "" {

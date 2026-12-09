@@ -586,14 +586,19 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 	return fmt.Sprintf("posted %s to %s (%s)", streamID, roomID, raw.ItemID), nil
 }
 
-func (s *Service) pickStreamCandidate(now time.Time, spec model.StreamSpec, candidates []model.Candidate, state model.StreamState) (model.Candidate, selection.Decision, error) {
+func (s *Service) pickStreamCandidate(ctx context.Context, now time.Time, spec model.StreamSpec, candidates []model.Candidate, state model.StreamState, useTrends bool) (model.Candidate, selection.Decision, []string, bool, error) {
 	if s.isWordSource(spec) {
 		if strings.TrimSpace(s.config.TextADayAIAPIKey) == "" {
 			candidates = candidatesWithExamples(candidates)
 		}
-		return s.selector.PickForward(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec), state.LastItemID)
+		if useTrends && s.trendsConfigured() {
+			return s.pickTrendingWordCandidate(ctx, now, spec, candidates, state)
+		}
+		choice, decision, err := s.selector.PickForward(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec), state.LastItemID)
+		return choice, decision, state.Pending, true, err
 	}
-	return s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+	choice, decision, err := s.selector.Pick(now, spec.ID, s.selectionRoomID(spec), candidates, s.store, spec.Selection.FreshFirst, repeatDelay(spec))
+	return choice, decision, state.Pending, true, err
 }
 
 func candidatesWithExamples(candidates []model.Candidate) []model.Candidate {
@@ -667,7 +672,7 @@ func (s *Service) PreviewStream(ctx context.Context, streamID string, now time.T
 			return PreviewResult{}, fmt.Errorf("all quote candidates were rejected by AI for stream %q", spec.ID)
 		}
 	} else {
-		choice, decision, err = s.pickStreamCandidate(now, spec, candidates, state)
+		choice, decision, _, _, err = s.pickStreamCandidate(ctx, now, spec, candidates, state, true)
 		if err != nil {
 			return PreviewResult{}, err
 		}
@@ -703,6 +708,8 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	}
 	choice := model.Candidate{}
 	decision := selection.Decision{}
+	pending := state.Pending
+	advanceCursor := true
 	selected := false
 	if s.isQuoteSource(spec) {
 		candidates = attributableQuotes(candidates)
@@ -735,7 +742,7 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 			return "", fmt.Errorf("all quote candidates were rejected by AI for stream %q", spec.ID)
 		}
 	} else {
-		choice, decision, err = s.pickStreamCandidate(now, spec, candidates, state)
+		choice, decision, pending, advanceCursor, err = s.pickStreamCandidate(ctx, now, spec, candidates, state, true)
 		if err != nil {
 			return "", fmt.Errorf("select candidate for stream %q: %w", spec.ID, err)
 		}
@@ -767,7 +774,10 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 		return "", err
 	}
 	state.LastRunAt = now.UTC()
-	state.LastItemID = raw.ItemID
+	if advanceCursor {
+		state.LastItemID = raw.ItemID
+	}
+	state.Pending = pending
 	state.RoomID = roomID
 	state.SpaceID = spec.Room.SpaceID
 	state.Progress = nextState.Progress

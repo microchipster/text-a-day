@@ -1382,6 +1382,58 @@ func (p *MatrixPoster) sendCommandReply(ctx context.Context, roomID id.RoomID, o
 	}
 }
 
+func (p *MatrixPoster) NotifyManagement(ctx context.Context, text string) error {
+	roomID, err := p.managementRoomID(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = p.client.SendText(ctx, roomID, text)
+	return err
+}
+
+func (p *MatrixPoster) managementRoomID(ctx context.Context) (id.RoomID, error) {
+	configured := strings.TrimSpace(p.managementRoom)
+	if configured == "" {
+		return "", fmt.Errorf("management room is not configured")
+	}
+	if strings.HasPrefix(configured, "!") {
+		return id.RoomID(configured), nil
+	}
+	if strings.HasPrefix(configured, "#") {
+		alias := id.RoomAlias(configured)
+		resolved, err := p.client.ResolveAlias(ctx, alias)
+		if err != nil {
+			return "", fmt.Errorf("resolve management room %s: %w", configured, err)
+		}
+		return resolved.RoomID, nil
+	}
+	p.mu.Lock()
+	for roomID, name := range p.roomNames {
+		if strings.EqualFold(strings.TrimSpace(name), configured) {
+			p.mu.Unlock()
+			return roomID, nil
+		}
+	}
+	for roomID, alias := range p.roomAliases {
+		if strings.EqualFold(string(alias), configured) {
+			p.mu.Unlock()
+			return roomID, nil
+		}
+	}
+	p.mu.Unlock()
+	host := ""
+	if p.client != nil && p.client.HomeserverURL != nil {
+		host = p.client.HomeserverURL.Hostname()
+	}
+	if host != "" {
+		alias := id.RoomAlias(fmt.Sprintf("#%s:%s", configured, host))
+		if resolved, err := p.client.ResolveAlias(ctx, alias); err == nil {
+			return resolved.RoomID, nil
+		}
+	}
+	return "", fmt.Errorf("management room %q was not found; use a full room id or alias", configured)
+}
+
 func (p *MatrixPoster) matchesManagementRoom(roomID id.RoomID) bool {
 	if p == nil {
 		return false

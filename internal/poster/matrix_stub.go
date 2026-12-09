@@ -57,6 +57,9 @@ func (p *MatrixPoster) SetDMAdminUserIDs([]string)            {}
 func (p *MatrixPoster) ReconcilePublicSpace(context.Context, string, string, string) error {
 	return nil
 }
+func (p *MatrixPoster) NotifyManagement(context.Context, string) error {
+	return fmt.Errorf("matrix support not built in")
+}
 func (p *MatrixPoster) Post(context.Context, model.Post) error {
 	return fmt.Errorf("matrix support not built in")
 }

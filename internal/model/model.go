@@ -193,6 +193,7 @@ type StreamState struct {
 	LastRunAt    time.Time         `json:"last_run_at"`
 	ScheduledDay string            `json:"scheduled_day"`
 	LastItemID   string            `json:"last_item_id"`
+	Pending      []string          `json:"pending,omitempty"`
 	Cursor       string            `json:"cursor"`
 	Progress     map[string]string `json:"progress"`
 	UpdatedAt    time.Time         `json:"updated_at"`

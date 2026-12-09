@@ -104,3 +104,15 @@ func TestValidateAcceptsFullMatrixAdminIDs(t *testing.T) {
 		t.Fatalf("validate full Matrix administrator ID: %v", err)
 	}
 }
+
+func TestValidateRequiresTrendsURLAndTokenTogether(t *testing.T) {
+	cfg := Default()
+	cfg.TrendsURL = "https://trends.example.com"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected trends URL without token to fail validation")
+	}
+	cfg.TrendsToken = "token"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate trends pair: %v", err)
+	}
+}
