@@ -191,6 +191,9 @@ func (p *MatrixPoster) Start(ctx context.Context) error {
 		if err := p.ensureOwnDeviceKeys(ctx); err != nil {
 			p.logger.Printf("matrix device-key verification failed: %v", err)
 		}
+		if err := p.ensureCrossSigning(ctx); err != nil {
+			p.logger.Printf("matrix cross-signing setup failed: %v", err)
+		}
 		if err := p.crypto.ShareKeys(ctx, 0); err != nil {
 			p.logger.Printf("matrix key upload: %v", err)
 			go p.retryKeyUpload(ctx)
@@ -214,6 +217,37 @@ func (p *MatrixPoster) Start(ctx context.Context) error {
 		go p.runSyncLoop()
 	})
 	return startErr
+}
+
+func (p *MatrixPoster) ensureCrossSigning(ctx context.Context) error {
+	if p == nil || p.crypto == nil {
+		return nil
+	}
+	publicKeys, err := p.crypto.GetOwnCrossSigningPublicKeys(ctx)
+	if err != nil {
+		return fmt.Errorf("query own cross-signing keys: %w", err)
+	}
+	if publicKeys != nil && publicKeys.MasterKey != "" {
+		return nil
+	}
+	keys, err := p.crypto.GenerateCrossSigningKeys()
+	if err != nil {
+		return fmt.Errorf("generate cross-signing keys: %w", err)
+	}
+	err = p.crypto.PublishCrossSigningKeys(ctx, keys, func(challenge *mautrix.RespUserInteractive) interface{} {
+		if challenge.HasSingleStageFlow(mautrix.AuthTypeDummy) {
+			return &mautrix.BaseAuthData{Type: mautrix.AuthTypeDummy, Session: challenge.Session}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("publish cross-signing keys: %w", err)
+	}
+	if err := p.crypto.SignOwnDevice(ctx, p.crypto.OwnIdentity()); err != nil {
+		return fmt.Errorf("sign own device: %w", err)
+	}
+	p.logger.Printf("matrix cross-signing keys published and device signed")
+	return nil
 }
 
 type pendingRoomKeyRequest struct {
