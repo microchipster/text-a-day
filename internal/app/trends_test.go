@@ -89,7 +89,7 @@ func TestPickTrendingWordCandidateUsesAISelectionAndPendsSkippedWords(t *testing
 	if choice.ItemID != "w2" || !advance {
 		t.Fatalf("unexpected choice=%+v advance=%t", choice, advance)
 	}
-	if strings.Join(pending, ",") != "w1,w3" {
+	if len(pending) != 0 {
 		t.Fatalf("unexpected pending: %v", pending)
 	}
 	if !strings.Contains(decision.Reason, "celebration") {
@@ -138,6 +138,37 @@ func TestPickTrendingWordCandidateRejectsUnmatchedAISelection(t *testing.T) {
 	}
 }
 
+func TestPickTrendingWordCandidatePendsOtherRelevantCandidates(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/trends":
+			_ = json.NewEncoder(w).Encode(trendsSnapshot{
+				GeneratedAt: time.Now().UTC(),
+				Terms:       []trendsTerm{{Term: "celebration", Score: 1}},
+				Sources:     map[string]trendsSourceStatus{"kagi": {OK: true, Items: 1}},
+			})
+		case "/chat/completions":
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"id\":\"w2\"}"}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	candidates := []model.Candidate{
+		{ItemID: "w1", Title: "jubilee", Metadata: map[string]string{"definition": "a celebration"}},
+		{ItemID: "w2", Title: "festivity", Metadata: map[string]string{"definition": "a celebration"}},
+		{ItemID: "w3", Title: "reticent", Metadata: map[string]string{"definition": "reserved"}},
+	}
+	svc, _ := testTrendingService(t, handler)
+	spec := model.StreamSpec{ID: "word-of-the-day", Source: model.SourceSpec{Kind: "vocab_csv"}, Selection: model.SelectionSpec{FreshFirst: true}}
+	choice, _, pending, _, err := svc.pickTrendingWordCandidate(context.Background(), time.Now(), spec, candidates, model.StreamState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if choice.ItemID != "w2" || strings.Join(pending, ",") != "w1" {
+		t.Fatalf("unexpected choice=%+v pending=%v", choice, pending)
+	}
+}
+
 func TestTrendingWindowRanksMatchingCandidateFirst(t *testing.T) {
 	candidates := trendingCandidates()
 	svc, _ := testTrendingService(t, http.NotFoundHandler())
@@ -145,23 +176,24 @@ func TestTrendingWindowRanksMatchingCandidateFirst(t *testing.T) {
 	if len(window) == 0 || window[0].ItemID != "w2" {
 		t.Fatalf("expected matching candidate first, got %+v", window)
 	}
-	if !windowHasTrendMatch(window, []trendsTerm{{Term: "celebration", Score: 1}}) {
+	if score, matches := candidateTrendMatch(window[0], []trendsTerm{{Term: "celebration", Score: 1}}); score == 0 || len(matches) == 0 {
 		t.Fatal("expected a trend match")
 	}
-	if windowHasTrendMatch(window, []trendsTerm{{Term: "moon", Score: 1}}) {
+	if score, _ := candidateTrendMatch(window[0], []trendsTerm{{Term: "moon", Score: 1}}); score != 0 {
 		t.Fatal("unexpected trend match")
 	}
 }
 
-func TestTrendTokenMatchesPrefixes(t *testing.T) {
-	tokens := map[string]struct{}{"moons": {}, "school": {}}
-	for _, term := range []string{"moon", "school"} {
+func TestTrendTokenMatchesPlurals(t *testing.T) {
+	tokens := map[string]struct{}{"moons": {}, "attack": {}}
+	for _, term := range []string{"moon", "attacks"} {
 		if !trendTokenMatches(tokens, term) {
 			t.Fatalf("expected %q to match", term)
 		}
 	}
-	if trendTokenMatches(tokens, "mo") {
-		t.Fatal("short prefix must not match")
+	tokens = map[string]struct{}{"phonetic": {}}
+	if trendTokenMatches(tokens, "phone") {
+		t.Fatal("prefix with a different meaning must not match")
 	}
 }
 

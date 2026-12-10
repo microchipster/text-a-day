@@ -24,7 +24,9 @@ const (
 	trendsStatusCacheKey = "trends-source-status"
 	trendsWindowSize     = 40
 	trendsPendingLimit   = 120
-	trendsPromptTerms    = 30
+	trendsPromptTerms    = 20
+	trendsRelevanceTerms = 20
+	trendsWindowPerTerm  = 3
 )
 
 type trendsSnapshot struct {
@@ -192,13 +194,12 @@ func (s *Service) pickTrendingWordCandidate(ctx context.Context, now time.Time, 
 		s.logf("trends bias skipped: no usable terms")
 		return fallback()
 	}
+	if len(snapshot.Terms) > trendsRelevanceTerms {
+		snapshot.Terms = snapshot.Terms[:trendsRelevanceTerms]
+	}
 	window, pending, pendingSet := s.trendingWindow(now, spec, candidates, state, snapshot.Terms)
 	if len(window) == 0 {
 		s.logf("trends bias skipped: no eligible window")
-		return fallback()
-	}
-	if !windowHasTrendMatch(window, snapshot.Terms) {
-		s.logf("trends bias skipped: no candidate matched a trend term")
 		return fallback()
 	}
 	choice, err := s.chooseTrendingCandidate(ctx, snapshot, window)
@@ -251,57 +252,30 @@ func (s *Service) trendingWindow(now time.Time, spec model.StreamSpec, candidate
 	}
 	pending := make([]string, 0, len(state.Pending))
 	pendingSet := make(map[string]struct{}, len(state.Pending))
-	pendingCandidates := make([]model.Candidate, 0, len(state.Pending))
 	for _, itemID := range state.Pending {
 		if _, seen := pendingSet[itemID]; seen {
 			continue
 		}
-		candidate, ok := eligible[itemID]
-		if !ok {
+		if _, ok := eligible[itemID]; !ok {
 			continue
 		}
 		pending = append(pending, itemID)
 		pendingSet[itemID] = struct{}{}
-		pendingCandidates = append(pendingCandidates, candidate)
 	}
-	if len(pendingCandidates) >= trendsWindowSize {
-		return pendingCandidates[:trendsWindowSize], pending[:trendsWindowSize], pendingSet
-	}
-	start := 0
-	if state.LastItemID != "" {
-		for index, candidate := range candidates {
-			if candidate.ItemID == state.LastItemID {
-				start = index + 1
-				break
-			}
-		}
-	}
-	window := append([]model.Candidate(nil), pendingCandidates...)
-	for offset := 0; offset < len(candidates) && len(window) < trendsWindowSize; offset++ {
-		candidate := candidates[(start+offset)%len(candidates)]
-		if _, seen := pendingSet[candidate.ItemID]; seen {
-			continue
-		}
-		if _, ok := eligible[candidate.ItemID]; !ok {
-			continue
-		}
-		if candidate.ItemID == state.LastItemID {
-			continue
-		}
-		window = append(window, candidate)
-	}
-	return rankTrendingWindow(window, terms), pending, pendingSet
-}
-
-func rankTrendingWindow(window []model.Candidate, terms []trendsTerm) []model.Candidate {
 	type scored struct {
 		candidate model.Candidate
 		score     float64
 		index     int
 	}
-	ranked := make([]scored, 0, len(window))
-	for index, candidate := range window {
+	ranked := make([]scored, 0)
+	for index, candidate := range candidates {
+		if _, ok := eligible[candidate.ItemID]; !ok {
+			continue
+		}
 		score, _ := candidateTrendMatch(candidate, terms)
+		if score <= 0 {
+			continue
+		}
 		ranked = append(ranked, scored{candidate: candidate, score: score, index: index})
 	}
 	sort.SliceStable(ranked, func(i, j int) bool {
@@ -310,67 +284,31 @@ func rankTrendingWindow(window []model.Candidate, terms []trendsTerm) []model.Ca
 		}
 		return ranked[i].index < ranked[j].index
 	})
-	result := make([]model.Candidate, 0, len(ranked))
+	window := make([]model.Candidate, 0, trendsWindowSize)
+	selected := make(map[string]struct{}, len(ranked))
+	perTerm := make(map[string]int, len(terms))
 	for _, item := range ranked {
-		result = append(result, item.candidate)
-	}
-	return result
-}
-
-func windowHasTrendMatch(window []model.Candidate, terms []trendsTerm) bool {
-	for _, candidate := range window {
-		if score, _ := candidateTrendMatch(candidate, terms); score > 0 {
-			return true
+		if len(window) >= trendsWindowSize {
+			break
 		}
-	}
-	return false
-}
-
-func candidateTrendMatch(candidate model.Candidate, terms []trendsTerm) (float64, []string) {
-	tokens := candidateTrendTokens(candidate)
-	score := 0.0
-	matches := make([]string, 0, 3)
-	for _, term := range terms {
-		if term.Term == "" {
+		_, matches := candidateTrendMatch(item.candidate, terms)
+		if len(matches) == 0 || perTerm[matches[0]] >= trendsWindowPerTerm {
 			continue
 		}
-		if trendTokenMatches(tokens, term.Term) {
-			score += term.Score
-			matches = append(matches, term.Term)
+		perTerm[matches[0]]++
+		selected[item.candidate.ItemID] = struct{}{}
+		window = append(window, item.candidate)
+	}
+	for _, item := range ranked {
+		if len(window) >= trendsWindowSize {
+			break
 		}
-	}
-	return score, matches
-}
-
-func candidateTrendTerms(candidate model.Candidate, terms []trendsTerm) []string {
-	_, matches := candidateTrendMatch(candidate, terms)
-	if len(matches) > 5 {
-		matches = matches[:5]
-	}
-	return matches
-}
-
-func candidateTrendTokens(candidate model.Candidate) map[string]struct{} {
-	values := []string{candidate.Title, candidate.Metadata["word"], candidate.Metadata["definition"], candidate.Metadata["meaning"], candidate.Metadata["synonyms"], candidate.Metadata["semantic_field"], candidate.Metadata["sentence"]}
-	text := strings.ToLower(strings.Join(values, " "))
-	tokens := make(map[string]struct{})
-	for _, token := range strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) }) {
-		tokens[token] = struct{}{}
-	}
-	return tokens
-}
-
-func trendTokenMatches(tokens map[string]struct{}, term string) bool {
-	term = strings.ToLower(strings.TrimSpace(term))
-	if term == "" {
-		return false
-	}
-	for token := range tokens {
-		if token == term || token == term+"s" || token == term+"es" || (len(term) >= 5 && strings.HasPrefix(token, term)) {
-			return true
+		if _, ok := selected[item.candidate.ItemID]; ok {
+			continue
 		}
+		window = append(window, item.candidate)
 	}
-	return false
+	return window, pending, pendingSet
 }
 
 func (s *Service) wordCandidateEligible(now time.Time, spec model.StreamSpec, candidate model.Candidate) bool {
@@ -422,6 +360,53 @@ func updateTrendingPending(pending []string, window []model.Candidate, chosen st
 	return result
 }
 
+func candidateTrendMatch(candidate model.Candidate, terms []trendsTerm) (float64, []string) {
+	tokens := candidateTrendTokens(candidate)
+	score := 0.0
+	matches := make([]string, 0, 3)
+	for _, term := range terms {
+		if term.Term == "" {
+			continue
+		}
+		if trendTokenMatches(tokens, term.Term) {
+			score += term.Score
+			matches = append(matches, term.Term)
+		}
+	}
+	return score, matches
+}
+
+func candidateTrendTerms(candidate model.Candidate, terms []trendsTerm) []string {
+	_, matches := candidateTrendMatch(candidate, terms)
+	if len(matches) > 5 {
+		matches = matches[:5]
+	}
+	return matches
+}
+
+func candidateTrendTokens(candidate model.Candidate) map[string]struct{} {
+	values := []string{candidate.Title, candidate.Metadata["word"], candidate.Metadata["definition"], candidate.Metadata["meaning"], candidate.Metadata["synonyms"], candidate.Metadata["semantic_field"], candidate.Metadata["sentence"]}
+	text := strings.ToLower(strings.Join(values, " "))
+	tokens := make(map[string]struct{})
+	for _, token := range strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) }) {
+		tokens[token] = struct{}{}
+	}
+	return tokens
+}
+
+func trendTokenMatches(tokens map[string]struct{}, term string) bool {
+	term = strings.ToLower(strings.TrimSpace(term))
+	if term == "" {
+		return false
+	}
+	for token := range tokens {
+		if token == term || token == term+"s" || token == term+"es" || token+"s" == term || token+"es" == term {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) chooseTrendingCandidate(ctx context.Context, snapshot trendsSnapshot, candidates []model.Candidate) (model.Candidate, error) {
 	apiKey, endpoints := s.wordBoostEndpoints()
 	if apiKey == "" {
@@ -439,7 +424,7 @@ func (s *Service) chooseTrendingCandidate(ctx context.Context, snapshot trendsSn
 			TopP:        1,
 			MaxTokens:   1024,
 			Messages: []chatMessage{
-				{Role: "system", Content: "You choose one vocabulary word of the day for an adult learning stream. The word must be genuinely relevant to at least one trend term and worth learning. Prefer specific, uncommon words over generic news words. Choose only from the candidate ids. Reply with JSON only: {\"id\":\"<candidate id>\"} or {\"id\":\"\"} if none fit."},
+				{Role: "system", Content: "You choose one vocabulary word of the day for an adult learning stream. The word must be genuinely relevant to at least one trend term and worth learning. Do not treat a lexical match as relevance: a word whose only connection is an unrelated sense (for example a medical attack and a cyberattack) is not relevant. Prefer specific, uncommon words over generic news words. Choose only from the candidate ids. Reply with JSON only: {\"id\":\"<candidate id>\"} or {\"id\":\"\"} if none fit."},
 				{Role: "user", Content: prompt},
 			},
 		}
