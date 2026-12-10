@@ -422,7 +422,7 @@ func (s *Service) chooseTrendingCandidate(ctx context.Context, snapshot trendsSn
 			Model:       endpoint.Model,
 			Temperature: 0,
 			TopP:        1,
-			MaxTokens:   1024,
+			MaxTokens:   2048,
 			Messages: []chatMessage{
 				{Role: "system", Content: "You choose one vocabulary word of the day for an adult learning stream. The word must be genuinely relevant to at least one trend term and worth learning. Do not treat a lexical match as relevance: a word whose only connection is an unrelated sense (for example a medical attack and a cyberattack) is not relevant. Prefer specific, uncommon words over generic news words. Choose only from the candidate ids. Reply with JSON only: {\"id\":\"<candidate id>\"} or {\"id\":\"\"} if none fit."},
 				{Role: "user", Content: prompt},
