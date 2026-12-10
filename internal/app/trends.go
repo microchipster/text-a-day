@@ -99,7 +99,7 @@ func (s *Service) observeTrendsStatus(ctx context.Context, now time.Time, snapsh
 		_ = s.store.CacheRequestSuccess(trendsStatusCacheKey, current)
 		return
 	}
-	notifyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	notifyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := notifier.NotifyManagement(notifyCtx, message); err != nil {
 		s.logf("trends notification failed: %v", err)
