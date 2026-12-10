@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"textaday/internal/model"
 	"textaday/internal/selection"
@@ -191,9 +192,13 @@ func (s *Service) pickTrendingWordCandidate(ctx context.Context, now time.Time, 
 		s.logf("trends bias skipped: no usable terms")
 		return fallback()
 	}
-	window, pending, pendingSet := s.trendingWindow(now, spec, candidates, state)
+	window, pending, pendingSet := s.trendingWindow(now, spec, candidates, state, snapshot.Terms)
 	if len(window) == 0 {
 		s.logf("trends bias skipped: no eligible window")
+		return fallback()
+	}
+	if !windowHasTrendMatch(window, snapshot.Terms) {
+		s.logf("trends bias skipped: no candidate matched a trend term")
 		return fallback()
 	}
 	choice, err := s.chooseTrendingCandidate(ctx, snapshot, window)
@@ -205,12 +210,15 @@ func (s *Service) pickTrendingWordCandidate(ctx context.Context, now time.Time, 
 		s.logf("trends bias skipped: model chose no candidate")
 		return fallback()
 	}
+	matchedTerms := candidateTrendTerms(choice, snapshot.Terms)
+	if len(matchedTerms) == 0 {
+		s.logf("trends bias skipped: model selected %q without a trend match", choice.ItemID)
+		return fallback()
+	}
 	_, wasPending := pendingSet[choice.ItemID]
 	newPending := updateTrendingPending(pending, window, choice.ItemID)
 	reason := "trending relevance"
-	if terms := trendsTermSummary(snapshot.Terms); terms != "" {
-		reason += ": " + terms
-	}
+	reason += ": " + strings.Join(matchedTerms, ", ")
 	advance := !wasPending && candidateAfter(candidates, state.LastItemID, choice.ItemID)
 	return choice, selection.Decision{Pool: "trending", Reason: reason}, newPending, advance, nil
 }
@@ -234,7 +242,7 @@ func candidateAfter(candidates []model.Candidate, lastItemID string, chosenItemI
 	return chosenIndex > lastIndex
 }
 
-func (s *Service) trendingWindow(now time.Time, spec model.StreamSpec, candidates []model.Candidate, state model.StreamState) ([]model.Candidate, []string, map[string]struct{}) {
+func (s *Service) trendingWindow(now time.Time, spec model.StreamSpec, candidates []model.Candidate, state model.StreamState, terms []trendsTerm) ([]model.Candidate, []string, map[string]struct{}) {
 	eligible := make(map[string]model.Candidate, len(candidates))
 	for _, candidate := range candidates {
 		if s.wordCandidateEligible(now, spec, candidate) {
@@ -282,7 +290,87 @@ func (s *Service) trendingWindow(now time.Time, spec model.StreamSpec, candidate
 		}
 		window = append(window, candidate)
 	}
-	return window, pending, pendingSet
+	return rankTrendingWindow(window, terms), pending, pendingSet
+}
+
+func rankTrendingWindow(window []model.Candidate, terms []trendsTerm) []model.Candidate {
+	type scored struct {
+		candidate model.Candidate
+		score     float64
+		index     int
+	}
+	ranked := make([]scored, 0, len(window))
+	for index, candidate := range window {
+		score, _ := candidateTrendMatch(candidate, terms)
+		ranked = append(ranked, scored{candidate: candidate, score: score, index: index})
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].score != ranked[j].score {
+			return ranked[i].score > ranked[j].score
+		}
+		return ranked[i].index < ranked[j].index
+	})
+	result := make([]model.Candidate, 0, len(ranked))
+	for _, item := range ranked {
+		result = append(result, item.candidate)
+	}
+	return result
+}
+
+func windowHasTrendMatch(window []model.Candidate, terms []trendsTerm) bool {
+	for _, candidate := range window {
+		if score, _ := candidateTrendMatch(candidate, terms); score > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func candidateTrendMatch(candidate model.Candidate, terms []trendsTerm) (float64, []string) {
+	tokens := candidateTrendTokens(candidate)
+	score := 0.0
+	matches := make([]string, 0, 3)
+	for _, term := range terms {
+		if term.Term == "" {
+			continue
+		}
+		if trendTokenMatches(tokens, term.Term) {
+			score += term.Score
+			matches = append(matches, term.Term)
+		}
+	}
+	return score, matches
+}
+
+func candidateTrendTerms(candidate model.Candidate, terms []trendsTerm) []string {
+	_, matches := candidateTrendMatch(candidate, terms)
+	if len(matches) > 5 {
+		matches = matches[:5]
+	}
+	return matches
+}
+
+func candidateTrendTokens(candidate model.Candidate) map[string]struct{} {
+	values := []string{candidate.Title, candidate.Metadata["word"], candidate.Metadata["definition"], candidate.Metadata["meaning"], candidate.Metadata["synonyms"], candidate.Metadata["semantic_field"], candidate.Metadata["sentence"]}
+	text := strings.ToLower(strings.Join(values, " "))
+	tokens := make(map[string]struct{})
+	for _, token := range strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) }) {
+		tokens[token] = struct{}{}
+	}
+	return tokens
+}
+
+func trendTokenMatches(tokens map[string]struct{}, term string) bool {
+	term = strings.ToLower(strings.TrimSpace(term))
+	if term == "" {
+		return false
+	}
+	for token := range tokens {
+		if token == term || token == term+"s" || token == term+"es" || (len(term) >= 5 && strings.HasPrefix(token, term)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) wordCandidateEligible(now time.Time, spec model.StreamSpec, candidate model.Candidate) bool {
@@ -398,18 +486,20 @@ func trendingPrompt(snapshot trendsSnapshot, candidates []model.Candidate) strin
 		if len(definition) > 280 {
 			definition = definition[:280] + "..."
 		}
-		fmt.Fprintf(&builder, "%d. id=%q word=%q pos=%q difficulty=%q tier=%q literary_score=%q definition=%q\n",
+		_, matches := candidateTrendMatch(candidate, snapshot.Terms)
+		fmt.Fprintf(&builder, "%d. id=%q word=%q pos=%q difficulty=%q tier=%q literary_score=%q trend_match=%q definition=%q\n",
 			index+1,
 			candidate.ItemID,
 			candidate.Title,
-			candidate.Metadata["pos"],
+			candidate.Metadata["part_of_speech"],
 			candidate.Metadata["difficulty"],
 			candidate.Metadata["tier"],
 			candidate.Metadata["literary_score"],
+			strings.Join(matches, ","),
 			definition,
 		)
 	}
-	builder.WriteString("\nPick exactly one candidate id. Return JSON only.")
+	builder.WriteString("\nPick exactly one candidate id that is directly relevant to a trend term. Do not stretch relevance. Return JSON only.")
 	return builder.String()
 }
 

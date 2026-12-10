@@ -112,6 +112,90 @@ func TestPickTrendingWordCandidateFallsBackWhenTrendsUnavailable(t *testing.T) {
 	}
 }
 
+func TestPickTrendingWordCandidateRejectsUnmatchedAISelection(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/trends":
+			_ = json.NewEncoder(w).Encode(trendsSnapshot{
+				GeneratedAt: time.Now().UTC(),
+				Terms:       []trendsTerm{{Term: "celebration", Score: 1}},
+				Sources:     map[string]trendsSourceStatus{"kagi": {OK: true, Items: 1}},
+			})
+		case "/chat/completions":
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"id\":\"w1\"}"}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	svc, _ := testTrendingService(t, handler)
+	spec := model.StreamSpec{ID: "word-of-the-day", Source: model.SourceSpec{Kind: "vocab_csv"}, Selection: model.SelectionSpec{FreshFirst: true}}
+	choice, decision, pending, _, err := svc.pickTrendingWordCandidate(context.Background(), time.Now(), spec, trendingCandidates(), model.StreamState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if choice.ItemID != "w1" || decision.Pool == "trending" || len(pending) != 0 {
+		t.Fatalf("unexpected result choice=%+v decision=%+v pending=%v", choice, decision, pending)
+	}
+}
+
+func TestTrendingWindowRanksMatchingCandidateFirst(t *testing.T) {
+	candidates := trendingCandidates()
+	svc, _ := testTrendingService(t, http.NotFoundHandler())
+	window, _, _ := svc.trendingWindow(time.Now(), model.StreamSpec{ID: "word-of-the-day"}, candidates, model.StreamState{}, []trendsTerm{{Term: "celebration", Score: 1}})
+	if len(window) == 0 || window[0].ItemID != "w2" {
+		t.Fatalf("expected matching candidate first, got %+v", window)
+	}
+	if !windowHasTrendMatch(window, []trendsTerm{{Term: "celebration", Score: 1}}) {
+		t.Fatal("expected a trend match")
+	}
+	if windowHasTrendMatch(window, []trendsTerm{{Term: "moon", Score: 1}}) {
+		t.Fatal("unexpected trend match")
+	}
+}
+
+func TestTrendTokenMatchesPrefixes(t *testing.T) {
+	tokens := map[string]struct{}{"moons": {}, "school": {}}
+	for _, term := range []string{"moon", "school"} {
+		if !trendTokenMatches(tokens, term) {
+			t.Fatalf("expected %q to match", term)
+		}
+	}
+	if trendTokenMatches(tokens, "mo") {
+		t.Fatal("short prefix must not match")
+	}
+}
+
+func TestPickTrendingWordCandidateFallsBackWithoutRelevantCandidate(t *testing.T) {
+	aiCalls := 0
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/trends":
+			_ = json.NewEncoder(w).Encode(trendsSnapshot{
+				GeneratedAt: time.Now().UTC(),
+				Terms:       []trendsTerm{{Term: "moon", Score: 1}},
+				Sources:     map[string]trendsSourceStatus{"kagi": {OK: true, Items: 1}},
+			})
+		case "/chat/completions":
+			aiCalls++
+			http.Error(w, "unexpected ranking request", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	svc, _ := testTrendingService(t, handler)
+	spec := model.StreamSpec{ID: "word-of-the-day", Source: model.SourceSpec{Kind: "vocab_csv"}, Selection: model.SelectionSpec{FreshFirst: true}}
+	choice, decision, pending, advance, err := svc.pickTrendingWordCandidate(context.Background(), time.Now(), spec, trendingCandidates(), model.StreamState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aiCalls != 0 {
+		t.Fatalf("unexpected AI calls: %d", aiCalls)
+	}
+	if choice.ItemID != "w1" || !advance || len(pending) != 0 || decision.Pool == "trending" {
+		t.Fatalf("unexpected fallback choice=%+v decision=%+v pending=%v advance=%t", choice, decision, pending, advance)
+	}
+}
+
 func TestUpdateTrendingPendingKeepsSkippedWindow(t *testing.T) {
 	pending := updateTrendingPending([]string{"w1", "w2"}, trendingCandidates(), "w2")
 	if strings.Join(pending, ",") != "w1,w3" {
