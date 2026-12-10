@@ -112,6 +112,38 @@ func TestPickTrendingWordCandidateFallsBackWhenTrendsUnavailable(t *testing.T) {
 	}
 }
 
+func TestPickTrendingWordCandidateRetriesEmptyAIResponse(t *testing.T) {
+	calls := 0
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/trends":
+			_ = json.NewEncoder(w).Encode(trendsSnapshot{
+				GeneratedAt: time.Now().UTC(),
+				Terms:       []trendsTerm{{Term: "celebration", Score: 1}},
+				Sources:     map[string]trendsSourceStatus{"kagi": {OK: true, Items: 1}},
+			})
+		case "/chat/completions":
+			calls++
+			if calls == 1 {
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":""}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"id\":\"w2\"}"}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	svc, _ := testTrendingService(t, handler)
+	spec := model.StreamSpec{ID: "word-of-the-day", Source: model.SourceSpec{Kind: "vocab_csv"}, Selection: model.SelectionSpec{FreshFirst: true}}
+	choice, decision, _, _, err := svc.pickTrendingWordCandidate(context.Background(), time.Now(), spec, trendingCandidates(), model.StreamState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || choice.ItemID != "w2" || decision.Pool != "trending" {
+		t.Fatalf("unexpected calls=%d choice=%+v decision=%+v", calls, choice, decision)
+	}
+}
+
 func TestPickTrendingWordCandidateRejectsUnmatchedAISelection(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

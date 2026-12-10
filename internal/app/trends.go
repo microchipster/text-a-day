@@ -419,38 +419,45 @@ func (s *Service) chooseTrendingCandidate(ctx context.Context, snapshot trendsSn
 	prompt := trendingPrompt(snapshot, candidates)
 	var lastErr error
 	for _, endpoint := range endpoints {
-		requestBody := chatCompletionRequest{
-			Model:       endpoint.Model,
-			Temperature: 0,
-			TopP:        1,
-			MaxTokens:   2048,
-			Messages: []chatMessage{
-				{Role: "system", Content: "You choose one vocabulary word of the day for an adult learning stream. The word must be genuinely relevant to at least one trend term and worth learning. Do not treat a lexical match as relevance: a word whose only connection is an unrelated sense (for example a medical attack and a cyberattack) is not relevant. Prefer specific, uncommon words over generic news words. Choose only from the candidate ids. Reply with JSON only: {\"id\":\"<candidate id>\"} or {\"id\":\"\"} if none fit."},
-				{Role: "user", Content: prompt},
-			},
+		for attempt := 0; attempt < 2; attempt++ {
+			requestBody := chatCompletionRequest{
+				Model:       endpoint.Model,
+				Temperature: 0,
+				TopP:        1,
+				MaxTokens:   2048 * (attempt + 1),
+				Messages: []chatMessage{
+					{Role: "system", Content: "You choose one vocabulary word of the day for an adult learning stream. The word must be genuinely relevant to at least one trend term and worth learning. Do not treat a lexical match as relevance: a word whose only connection is an unrelated sense (for example a medical attack and a cyberattack) is not relevant. Prefer specific, uncommon words over generic news words. Choose only from the candidate ids. Reply with JSON only: {\"id\":\"<candidate id>\"} or {\"id\":\"\"} if none fit."},
+					{Role: "user", Content: prompt},
+				},
+			}
+			var response chatCompletionResponse
+			if err := s.chatCompletion(ctx, apiKey, endpoint.APIURL, requestBody, &response); err != nil {
+				lastErr = fmt.Errorf("model %s on %s: %w", endpoint.Model, endpoint.APIURL, err)
+				continue
+			}
+			if len(response.Choices) == 0 {
+				lastErr = errors.New("AI response did not include choices")
+				continue
+			}
+			content, err := chatResponseContent(response.Choices[0].Message)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if strings.TrimSpace(content) == "" {
+				lastErr = errors.New("AI response was empty")
+				s.logf("trends ranking empty response model=%q attempt=%d", endpoint.Model, attempt+1)
+				continue
+			}
+			choice, err := decodeTrendingChoice(content, candidates)
+			if err != nil {
+				lastErr = err
+				s.logf("trends ranking decode failed model=%q content=%q error=%v", endpoint.Model, content, err)
+				continue
+			}
+			s.logf("trends ranking selected item=%q model=%q", choice.ItemID, endpoint.Model)
+			return choice, nil
 		}
-		var response chatCompletionResponse
-		if err := s.chatCompletion(ctx, apiKey, endpoint.APIURL, requestBody, &response); err != nil {
-			lastErr = fmt.Errorf("model %s on %s: %w", endpoint.Model, endpoint.APIURL, err)
-			continue
-		}
-		if len(response.Choices) == 0 {
-			lastErr = errors.New("AI response did not include choices")
-			continue
-		}
-		content, err := chatResponseContent(response.Choices[0].Message)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		choice, err := decodeTrendingChoice(content, candidates)
-		if err != nil {
-			lastErr = err
-			s.logf("trends ranking decode failed model=%q content=%q error=%v", endpoint.Model, content, err)
-			continue
-		}
-		s.logf("trends ranking selected item=%q model=%q", choice.ItemID, endpoint.Model)
-		return choice, nil
 	}
 	return model.Candidate{}, lastErr
 }
