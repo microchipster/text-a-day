@@ -50,20 +50,20 @@ type MatrixPoster struct {
 	publicAdmins         []id.UserID
 	dmAdmins             map[id.UserID]struct{}
 
-	mu               sync.Mutex
-	managementMu     sync.Mutex
-	managementRoomID id.RoomID
-	roomNames        map[id.RoomID]string
-	roomAliases      map[id.RoomID]string
-	spaceIDs         map[string]string
-	roomIDs          map[string]string
-	dmUsers          map[id.RoomID]string
-	dmCandidates     map[id.RoomID]id.UserID
-	dmJoins          map[id.RoomID]struct{}
-	dmRecovery       map[id.RoomID]id.RoomID
-	roomKeyRequests  map[string]pendingRoomKeyRequest
-	olmRepairMu      sync.Mutex
-	lastOlmRepair    time.Time
+	mu                   sync.Mutex
+	managementMu         sync.Mutex
+	managementRoomCached id.RoomID
+	roomNames            map[id.RoomID]string
+	roomAliases          map[id.RoomID]string
+	spaceIDs             map[string]string
+	roomIDs              map[string]string
+	dmUsers              map[id.RoomID]string
+	dmCandidates         map[id.RoomID]id.UserID
+	dmJoins              map[id.RoomID]struct{}
+	dmRecovery           map[id.RoomID]id.RoomID
+	roomKeyRequests      map[string]pendingRoomKeyRequest
+	olmRepairMu          sync.Mutex
+	lastOlmRepair        time.Time
 
 	startOnce sync.Once
 	stopOnce  sync.Once
@@ -1402,7 +1402,7 @@ func (p *MatrixPoster) managementRoomID(ctx context.Context) (id.RoomID, error) 
 		return id.RoomID(configured), nil
 	}
 	p.managementMu.Lock()
-	cachedRoomID := p.managementRoomID
+	cachedRoomID := p.managementRoomCached
 	p.managementMu.Unlock()
 	if cachedRoomID != "" {
 		return cachedRoomID, nil
@@ -1454,7 +1454,7 @@ func (p *MatrixPoster) managementRoomID(ctx context.Context) (id.RoomID, error) 
 
 func (p *MatrixPoster) cacheManagementRoom(roomID id.RoomID) {
 	p.managementMu.Lock()
-	p.managementRoomID = roomID
+	p.managementRoomCached = roomID
 	p.managementMu.Unlock()
 }
 
