@@ -50,18 +50,20 @@ type MatrixPoster struct {
 	publicAdmins         []id.UserID
 	dmAdmins             map[id.UserID]struct{}
 
-	mu              sync.Mutex
-	roomNames       map[id.RoomID]string
-	roomAliases     map[id.RoomID]string
-	spaceIDs        map[string]string
-	roomIDs         map[string]string
-	dmUsers         map[id.RoomID]string
-	dmCandidates    map[id.RoomID]id.UserID
-	dmJoins         map[id.RoomID]struct{}
-	dmRecovery      map[id.RoomID]id.RoomID
-	roomKeyRequests map[string]pendingRoomKeyRequest
-	olmRepairMu     sync.Mutex
-	lastOlmRepair   time.Time
+	mu               sync.Mutex
+	managementMu     sync.Mutex
+	managementRoomID id.RoomID
+	roomNames        map[id.RoomID]string
+	roomAliases      map[id.RoomID]string
+	spaceIDs         map[string]string
+	roomIDs          map[string]string
+	dmUsers          map[id.RoomID]string
+	dmCandidates     map[id.RoomID]id.UserID
+	dmJoins          map[id.RoomID]struct{}
+	dmRecovery       map[id.RoomID]id.RoomID
+	roomKeyRequests  map[string]pendingRoomKeyRequest
+	olmRepairMu      sync.Mutex
+	lastOlmRepair    time.Time
 
 	startOnce sync.Once
 	stopOnce  sync.Once
@@ -1399,6 +1401,12 @@ func (p *MatrixPoster) managementRoomID(ctx context.Context) (id.RoomID, error) 
 	if strings.HasPrefix(configured, "!") {
 		return id.RoomID(configured), nil
 	}
+	p.managementMu.Lock()
+	cachedRoomID := p.managementRoomID
+	p.managementMu.Unlock()
+	if cachedRoomID != "" {
+		return cachedRoomID, nil
+	}
 	if strings.HasPrefix(configured, "#") {
 		alias := id.RoomAlias(configured)
 		resolved, err := p.client.ResolveAlias(ctx, alias)
@@ -1428,13 +1436,65 @@ func (p *MatrixPoster) managementRoomID(ctx context.Context) (id.RoomID, error) 
 	if host != "" {
 		alias := id.RoomAlias(fmt.Sprintf("#%s:%s", configured, host))
 		if resolved, err := p.client.ResolveAlias(ctx, alias); err == nil {
+			p.cacheManagementRoom(resolved.RoomID)
 			return resolved.RoomID, nil
 		}
+	}
+	if roomID, err := p.createManagementRoom(ctx, configured); err == nil {
+		p.cacheManagementRoom(roomID)
+		return roomID, nil
+	} else {
+		p.logger.Printf("matrix: could not create management room %q: %v", configured, err)
 	}
 	if roomID := p.adminDMRoomID(); roomID != "" {
 		return roomID, nil
 	}
 	return "", fmt.Errorf("management room %q was not found; use a full room id or alias", configured)
+}
+
+func (p *MatrixPoster) cacheManagementRoom(roomID id.RoomID) {
+	p.managementMu.Lock()
+	p.managementRoomID = roomID
+	p.managementMu.Unlock()
+}
+
+func (p *MatrixPoster) createManagementRoom(ctx context.Context, name string) (id.RoomID, error) {
+	p.mu.Lock()
+	invites := make([]id.UserID, 0, len(p.publicAdmins)+len(p.dmAdmins))
+	seen := make(map[id.UserID]struct{}, len(p.publicAdmins)+len(p.dmAdmins))
+	for _, userID := range p.publicAdmins {
+		if userID == p.client.UserID {
+			continue
+		}
+		if _, ok := seen[userID]; ok {
+			continue
+		}
+		seen[userID] = struct{}{}
+		invites = append(invites, userID)
+	}
+	for userID := range p.dmAdmins {
+		if userID == p.client.UserID {
+			continue
+		}
+		if _, ok := seen[userID]; ok {
+			continue
+		}
+		seen[userID] = struct{}{}
+		invites = append(invites, userID)
+	}
+	p.mu.Unlock()
+	resp, err := p.client.CreateRoom(ctx, &mautrix.ReqCreateRoom{
+		Visibility:    "private",
+		RoomAliasName: name,
+		Name:          name,
+		Topic:         "text-a-day management notices and commands",
+		Invite:        invites,
+		Preset:        "private_chat",
+	})
+	if err != nil {
+		return "", err
+	}
+	return resp.RoomID, nil
 }
 
 func (p *MatrixPoster) adminDMRoomID() id.RoomID {
