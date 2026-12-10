@@ -1396,7 +1396,10 @@ func (p *MatrixPoster) NotifyManagement(ctx context.Context, text string) error 
 func (p *MatrixPoster) managementRoomID(ctx context.Context) (id.RoomID, error) {
 	configured := strings.TrimSpace(p.managementRoom)
 	if configured == "" {
-		return "", fmt.Errorf("management room is not configured")
+		if roomID := p.adminDMRoomID(); roomID != "" {
+			return roomID, nil
+		}
+		return "", fmt.Errorf("administrator DM room was not found")
 	}
 	if strings.HasPrefix(configured, "!") {
 		return id.RoomID(configured), nil
@@ -1469,7 +1472,7 @@ func (p *MatrixPoster) matchesManagementRoom(roomID id.RoomID) bool {
 	}
 	configured := strings.TrimSpace(p.managementRoom)
 	if configured == "" {
-		return true
+		return false
 	}
 	if string(roomID) == configured {
 		return true

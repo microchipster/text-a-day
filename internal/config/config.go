@@ -46,7 +46,6 @@ func Default() Config {
 	return Config{
 		DataDir:                filepath.Join(configDir, "data"),
 		Timezone:               "UTC",
-		ManagementRoom:         "textaday-management",
 		SharedSpaceName:        "textaday-daily-streams",
 		SharedSpaceDisplayName: "Text a day",
 		DefaultDailyTime:       "09:00",
@@ -143,9 +142,6 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Timezone == "" {
 		cfg.Timezone = "UTC"
-	}
-	if cfg.ManagementRoom == "" {
-		cfg.ManagementRoom = "textaday-management"
 	}
 	if cfg.SharedSpaceName == "" {
 		cfg.SharedSpaceName = "textaday-daily-streams"
