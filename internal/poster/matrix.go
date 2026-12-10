@@ -1429,12 +1429,6 @@ func (p *MatrixPoster) managementRoomID(ctx context.Context) (id.RoomID, error) 
 		}
 	}
 	p.mu.Unlock()
-	if roomID, err := p.createManagementRoom(ctx, configured); err == nil {
-		p.cacheManagementRoom(roomID)
-		return roomID, nil
-	} else {
-		p.logger.Printf("matrix: could not create management room %q: %v", configured, err)
-	}
 	if roomID := p.adminDMRoomID(); roomID != "" {
 		return roomID, nil
 	}
@@ -1445,45 +1439,6 @@ func (p *MatrixPoster) cacheManagementRoom(roomID id.RoomID) {
 	p.managementMu.Lock()
 	p.managementRoomCached = roomID
 	p.managementMu.Unlock()
-}
-
-func (p *MatrixPoster) createManagementRoom(ctx context.Context, name string) (id.RoomID, error) {
-	p.mu.Lock()
-	invites := make([]id.UserID, 0, len(p.publicAdmins)+len(p.dmAdmins))
-	seen := make(map[id.UserID]struct{}, len(p.publicAdmins)+len(p.dmAdmins))
-	for _, userID := range p.publicAdmins {
-		if userID == p.client.UserID {
-			continue
-		}
-		if _, ok := seen[userID]; ok {
-			continue
-		}
-		seen[userID] = struct{}{}
-		invites = append(invites, userID)
-	}
-	for userID := range p.dmAdmins {
-		if userID == p.client.UserID {
-			continue
-		}
-		if _, ok := seen[userID]; ok {
-			continue
-		}
-		seen[userID] = struct{}{}
-		invites = append(invites, userID)
-	}
-	p.mu.Unlock()
-	resp, err := p.client.CreateRoom(ctx, &mautrix.ReqCreateRoom{
-		Visibility:    "private",
-		RoomAliasName: name,
-		Name:          name,
-		Topic:         "text-a-day management notices and commands",
-		Invite:        invites,
-		Preset:        "private_chat",
-	})
-	if err != nil {
-		return "", err
-	}
-	return resp.RoomID, nil
 }
 
 func (p *MatrixPoster) adminDMRoomID() id.RoomID {
