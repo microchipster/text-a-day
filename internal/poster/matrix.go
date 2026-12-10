@@ -1429,17 +1429,6 @@ func (p *MatrixPoster) managementRoomID(ctx context.Context) (id.RoomID, error) 
 		}
 	}
 	p.mu.Unlock()
-	host := ""
-	if p.client != nil && p.client.HomeserverURL != nil {
-		host = p.client.HomeserverURL.Hostname()
-	}
-	if host != "" {
-		alias := id.RoomAlias(fmt.Sprintf("#%s:%s", configured, host))
-		if resolved, err := p.client.ResolveAlias(ctx, alias); err == nil {
-			p.cacheManagementRoom(resolved.RoomID)
-			return resolved.RoomID, nil
-		}
-	}
 	if roomID, err := p.createManagementRoom(ctx, configured); err == nil {
 		p.cacheManagementRoom(roomID)
 		return roomID, nil
