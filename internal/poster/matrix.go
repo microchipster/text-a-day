@@ -1431,7 +1431,32 @@ func (p *MatrixPoster) managementRoomID(ctx context.Context) (id.RoomID, error) 
 			return resolved.RoomID, nil
 		}
 	}
+	if roomID := p.adminDMRoomID(); roomID != "" {
+		return roomID, nil
+	}
 	return "", fmt.Errorf("management room %q was not found; use a full room id or alias", configured)
+}
+
+func (p *MatrixPoster) adminDMRoomID() id.RoomID {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	admins := make(map[id.UserID]struct{}, len(p.dmAdmins)+len(p.publicAdmins))
+	for userID := range p.dmAdmins {
+		admins[userID] = struct{}{}
+	}
+	for _, userID := range p.publicAdmins {
+		admins[userID] = struct{}{}
+	}
+	for roomID, userID := range p.dmUsers {
+		admin := id.UserID(userID)
+		if admin == p.client.UserID {
+			continue
+		}
+		if _, ok := admins[admin]; ok {
+			return roomID
+		}
+	}
+	return ""
 }
 
 func (p *MatrixPoster) matchesManagementRoom(roomID id.RoomID) bool {
