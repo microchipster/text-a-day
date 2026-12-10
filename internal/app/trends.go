@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -523,6 +524,9 @@ func decodeTrendingChoice(raw string, candidates []model.Candidate) (model.Candi
 		}
 		if candidate, ok := byWord[strings.ToLower(value)]; ok {
 			return candidate, nil
+		}
+		if index, err := strconv.Atoi(value); err == nil && index >= 1 && index <= len(candidates) {
+			return candidates[index-1], nil
 		}
 		return model.Candidate{}, fmt.Errorf("AI selected unknown candidate %q", value)
 	}

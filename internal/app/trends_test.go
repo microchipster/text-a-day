@@ -237,7 +237,7 @@ func TestUpdateTrendingPendingKeepsSkippedWindow(t *testing.T) {
 
 func TestDecodeTrendingChoice(t *testing.T) {
 	candidates := trendingCandidates()
-	for _, raw := range []string{`{"id":"w2"}`, `{"word":"jubilee"}`, `I choose w2.`} {
+	for _, raw := range []string{`{"id":"w2"}`, `{"word":"jubilee"}`, `{"id":"2"}`, `I choose w2.`} {
 		choice, err := decodeTrendingChoice(raw, candidates)
 		if err != nil || choice.ItemID != "w2" {
 			t.Fatalf("raw=%q choice=%+v err=%v", raw, choice, err)
