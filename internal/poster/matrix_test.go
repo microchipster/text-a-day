@@ -9,6 +9,7 @@ package poster
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -1163,5 +1164,18 @@ func TestMatrixPosterRetriesOnTransientHTTP502(t *testing.T) {
 	}
 	if attempts != 3 {
 		t.Fatalf("expected 3 attempts (2 transient 502s + 1 success), got %d", attempts)
+	}
+}
+
+func TestPermanentKeyUploadError(t *testing.T) {
+	overLimit := errors.New(`matrix key upload retry: M_TOO_LARGE (HTTP 400): Uploading 100 more signed_curve25519 one-time keys would leave the device holding 53500, over the limit of 500`)
+	if !permanentKeyUploadError(overLimit) {
+		t.Fatal("M_TOO_LARGE must be treated as permanent")
+	}
+	if permanentKeyUploadError(errors.New("connection reset")) {
+		t.Fatal("transient errors must stay retryable")
+	}
+	if permanentKeyUploadError(nil) {
+		t.Fatal("nil must not be permanent")
 	}
 }

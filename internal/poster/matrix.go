@@ -194,7 +194,7 @@ func (p *MatrixPoster) Start(ctx context.Context) error {
 		if err := p.ensureCrossSigning(ctx); err != nil {
 			p.logger.Printf("matrix cross-signing setup failed: %v", err)
 		}
-		if err := p.crypto.ShareKeys(ctx, 0); err != nil {
+		if err := p.crypto.ShareKeys(ctx, -1); err != nil {
 			p.logger.Printf("matrix key upload: %v", err)
 			go p.retryKeyUpload(ctx)
 		}
@@ -305,22 +305,39 @@ func (p *MatrixPoster) ensureOwnDeviceKeys(ctx context.Context) error {
 	return nil
 }
 
+// permanentKeyUploadError reports whether retrying cannot help. An over-limit
+// device rejects every upload until its stored one-time keys are pruned.
+func permanentKeyUploadError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "M_TOO_LARGE")
+}
+
+// retryKeyUpload retries a failed startup key upload with a growing delay.
+//
+// ShareKeys is called with -1 so the server's own one-time-key count decides
+// whether anything is generated; passing 0 makes the client assume an empty
+// server and upload a fresh batch every attempt, which piles keys up.
 func (p *MatrixPoster) retryKeyUpload(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	for {
+	const maxAttempts = 8
+	delay := 15 * time.Second
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			if err := p.crypto.ShareKeys(ctx, 0); err != nil {
-				p.logger.Printf("matrix key upload retry: %v", err)
-				continue
-			}
-			p.logger.Printf("matrix key upload retry succeeded")
+		case <-time.After(delay):
+		}
+		err := p.crypto.ShareKeys(ctx, -1)
+		if err == nil {
+			p.logger.Printf("matrix key upload retry succeeded after %d attempt(s)", attempt)
 			return
 		}
+		p.logger.Printf("matrix key upload retry %d/%d: %v", attempt, maxAttempts, err)
+		if permanentKeyUploadError(err) {
+			p.logger.Printf("matrix key upload: device holds more one-time keys than the server accepts; prune them server-side (matrix-surgeon workflow device-otk-reset) and restart")
+			return
+		}
+		delay *= 2
 	}
+	p.logger.Printf("matrix key upload: giving up after %d attempts", maxAttempts)
 }
 
 func (p *MatrixPoster) runSyncLoop() {
