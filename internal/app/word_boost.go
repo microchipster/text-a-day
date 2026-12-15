@@ -614,33 +614,68 @@ func commonDefinitionType(types []string, definitionCount int) string {
 	return common
 }
 
+// ipaPhonemes maps CMUdict/ARPABET phonemes to IPA.
+var ipaPhonemes = map[string]string{
+	"AA": "ɑ", "AE": "æ", "AH": "ə", "AO": "ɔ", "AW": "aʊ", "AY": "aɪ",
+	"B": "b", "CH": "tʃ", "D": "d", "DH": "ð", "E": "ə", "EH": "ɛ", "ER": "ər",
+	"EY": "eɪ", "F": "f", "G": "ɡ", "HH": "h", "IH": "ɪ", "IY": "iː", "JH": "dʒ",
+	"K": "k", "L": "l", "M": "m", "N": "n", "NG": "ŋ", "OW": "oʊ", "OY": "ɔɪ",
+	"P": "p", "R": "r", "S": "s", "SH": "ʃ", "T": "t", "TH": "θ", "UH": "ʊ",
+	"UW": "uː", "V": "v", "W": "w", "Y": "j", "Z": "z", "ZH": "ʒ",
+}
+
+// ipaPhonemeAt returns the longest known phoneme starting at index i.
+//
+// ARPABET arrives both space separated with stress digits ("IY1 L IY0") and
+// concatenated without stress ("OWKIYAHLIHZAHM", the dictionary's
+// stress_syllables), so matching is done by phoneme rather than by token.
+// Two-character phonemes win because bare "H" is not a phoneme while "HH" is.
+func ipaPhonemeAt(raw string, i int) (string, int) {
+	if i+1 < len(raw) {
+		if pair := raw[i : i+2]; ipaPhonemes[pair] != "" {
+			return pair, 2
+		}
+	}
+	if phoneme := raw[i : i+1]; ipaPhonemes[phoneme] != "" {
+		return phoneme, 1
+	}
+	return "", 0
+}
+
+// formatPronunciation renders a stored pronunciation as IPA between slashes.
+// Values that already are IPA (they contain a slash) pass through unchanged.
 func formatPronunciation(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || strings.ContainsAny(raw, "/\\") {
 		return raw
 	}
-	phonemes := map[string]string{
-		"AA": "ɑ", "AE": "æ", "AH": "ə", "AO": "ɔ", "AW": "aʊ", "AY": "aɪ",
-		"B": "b", "CH": "tʃ", "D": "d", "DH": "ð", "E": "ə", "EH": "ɛ", "ER": "ər",
-		"EY": "eɪ", "F": "f", "G": "ɡ", "HH": "h", "IH": "ɪ", "IY": "iː", "JH": "dʒ",
-		"K": "k", "L": "l", "M": "m", "N": "n", "NG": "ŋ", "OW": "oʊ", "OY": "ɔɪ",
-		"P": "p", "R": "r", "S": "s", "SH": "ʃ", "T": "t", "TH": "θ", "UH": "ʊ",
-		"UW": "uː", "V": "v", "W": "w", "Y": "j", "Z": "z", "ZH": "ʒ",
-	}
+	raw = strings.ToUpper(raw)
 	var result strings.Builder
-	for _, token := range strings.Fields(raw) {
-		base := strings.TrimRight(token, "012")
-		phoneme, ok := phonemes[base]
-		if !ok {
+	for i := 0; i < len(raw); {
+		switch raw[i] {
+		case ' ', '\t', '-', '.', ',':
+			i++
+			continue
+		}
+		phoneme, width := ipaPhonemeAt(raw, i)
+		if width == 0 {
 			return ""
 		}
-		switch strings.TrimPrefix(token, base) {
-		case "1":
-			result.WriteRune('ˈ')
-		case "2":
-			result.WriteRune('ˌ')
+		i += width
+		if i < len(raw) {
+			switch raw[i] {
+			case '0':
+				// CMUdict's explicit "no stress" marker carries no output.
+				i++
+			case '1':
+				result.WriteRune('ˈ')
+				i++
+			case '2':
+				result.WriteRune('ˌ')
+				i++
+			}
 		}
-		result.WriteString(phoneme)
+		result.WriteString(ipaPhonemes[phoneme])
 	}
 	if result.Len() == 0 {
 		return ""
@@ -648,6 +683,7 @@ func formatPronunciation(raw string) string {
 	return "/" + result.String() + "/"
 }
 
+// unicodeBold renders ASCII letters and digits in the bold math range.
 func unicodeBold(value string) string {
 	var builder strings.Builder
 	for _, r := range value {

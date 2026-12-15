@@ -1571,14 +1571,36 @@ func TestFormatWordBodyRendersAiPronunciationAndRhymes(t *testing.T) {
 	}
 }
 
-func TestFormatPronunciationOmitsNonCmuCompactNoise(t *testing.T) {
-	for _, raw := range []string{"IYLYEREYT", "AWNIHNG", "AHNDERMAYNIHNG"} {
-		if got := formatPronunciation(raw); got != "" {
-			t.Fatalf("formatPronunciation(%q) = %q, want empty for compact encoding", raw, got)
+func TestFormatPronunciationRendersCompactArpabet(t *testing.T) {
+	// Dictionary stress_syllables arrive concatenated, without separators or
+	// stress digits; those are the values that used to render nothing.
+	cases := map[string]string{
+		"OWKIYAHLIHZAHM":        "/oʊkiːəlɪzəm/",
+		"IHSAHDIHNS":            "/ɪsədɪns/",
+		"AWNIHNG":               "/aʊnɪŋ/",
+		"AHNDERMAYNIHNG":        "/əndərmaɪnɪŋ/",
+		"IYLYEREYT":             "/iːljəreɪt/",
+		"owkiyahlihzahm":        "/oʊkiːəlɪzəm/",
+		"OW KIY AH L IH Z AH M": "/oʊ kiː ə l ɪ z ə m/",
+	}
+	for raw, want := range cases {
+		got := formatPronunciation(raw)
+		if want == "/oʊ kiː ə l ɪ z ə m/" {
+			// Concatenated and spaced forms must agree once separators are gone.
+			if strings.ReplaceAll(got, " ", "") != strings.ReplaceAll(want, " ", "") {
+				t.Fatalf("formatPronunciation(%q) = %q, want %q", raw, got, want)
+			}
+			continue
+		}
+		if got != want {
+			t.Fatalf("formatPronunciation(%q) = %q, want %q", raw, got, want)
 		}
 	}
 	if got := formatPronunciation("IY1 L IY0 E R EY2 T"); got != "/ˈiːliːərˌeɪt/" {
-		t.Fatalf("spaced ARPABET no longer parses: %q", got)
+		t.Fatalf("spaced ARPABET with stress no longer parses: %q", got)
+	}
+	if got := formatPronunciation("QQZ"); got != "" {
+		t.Fatalf("unknown phonemes must render nothing, got %q", got)
 	}
 }
 
