@@ -617,7 +617,7 @@ func commonDefinitionType(types []string, definitionCount int) string {
 // ipaPhonemes maps CMUdict/ARPABET phonemes to IPA.
 var ipaPhonemes = map[string]string{
 	"AA": "ɑ", "AE": "æ", "AH": "ə", "AO": "ɔ", "AW": "aʊ", "AY": "aɪ",
-	"B": "b", "CH": "tʃ", "D": "d", "DH": "ð", "E": "ə", "EH": "ɛ", "ER": "ər",
+	"B": "b", "CH": "tʃ", "D": "d", "DH": "ð", "E": "ə", "EH": "ɛ", "ER": "ər", "H": "h",
 	"EY": "eɪ", "F": "f", "G": "ɡ", "HH": "h", "IH": "ɪ", "IY": "iː", "JH": "dʒ",
 	"K": "k", "L": "l", "M": "m", "N": "n", "NG": "ŋ", "OW": "oʊ", "OY": "ɔɪ",
 	"P": "p", "R": "r", "S": "s", "SH": "ʃ", "T": "t", "TH": "θ", "UH": "ʊ",
@@ -633,7 +633,14 @@ var ipaPhonemes = map[string]string{
 func ipaPhonemeAt(raw string, i int) (string, int) {
 	if i+1 < len(raw) {
 		if pair := raw[i : i+2]; ipaPhonemes[pair] != "" {
-			return pair, 2
+			// A pair ending in H followed by another H is a split, not a
+			// digraph: "childhood" is D HH, not DH H. Only split when the
+			// first letter is a phoneme of its own ("I" is not, "IH" stays).
+			split := pair[1] == 'H' && i+2 < len(raw) && raw[i+2] == 'H' &&
+				ipaPhonemes[pair[0:1]] != ""
+			if !split {
+				return pair, 2
+			}
 		}
 	}
 	if phoneme := raw[i : i+1]; ipaPhonemes[phoneme] != "" {

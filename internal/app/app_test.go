@@ -1580,6 +1580,8 @@ func TestFormatPronunciationRendersCompactArpabet(t *testing.T) {
 		"AWNIHNG":               "/aʊnɪŋ/",
 		"AHNDERMAYNIHNG":        "/əndərmaɪnɪŋ/",
 		"IYLYEREYT":             "/iːljəreɪt/",
+		"AYLDHHUHD":             "/aɪldhʊd/",
+		"IHHHAHLIY":             "/ɪhəliː/",
 		"owkiyahlihzahm":        "/oʊkiːəlɪzəm/",
 		"OW KIY AH L IH Z AH M": "/oʊ kiː ə l ɪ z ə m/",
 	}
