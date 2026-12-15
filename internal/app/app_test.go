@@ -358,7 +358,7 @@ func TestRunStreamFailsWhenQuoteJudgeIsUnavailable(t *testing.T) {
 	}
 }
 
-func TestPreviewStreamKeepsCorpusSentenceWithoutAI(t *testing.T) {
+func TestPreviewStreamKeepsCorpusSentenceAndFillsMetadata(t *testing.T) {
 	configPath := t.TempDir() + "/textaday.json"
 	dir := t.TempDir()
 	corpusPath := filepath.Join(dir, "words.csv")
@@ -374,14 +374,19 @@ func TestPreviewStreamKeepsCorpusSentenceWithoutAI(t *testing.T) {
 		t.Fatalf("write rhymes: %v", err)
 	}
 	requests := 0
+	var prompts []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
 		if r.URL.Path != "/api/v1/chat/completions" {
 			http.NotFound(w, r)
 			return
 		}
+		requests++
+		var request chatCompletionRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err == nil && len(request.Messages) > 1 {
+			prompts = append(prompts, request.Messages[1].Content)
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{{"message": map[string]any{"content": `{"sentence":"Sonder drifted through the station like a secret constellation."}`}}},
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"pronunciation":"/ˈsɒndə/","rhymes":["ponder","wander"]}`}}},
 		})
 	}))
 	defer server.Close()
@@ -411,8 +416,14 @@ func TestPreviewStreamKeepsCorpusSentenceWithoutAI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preview stream: %v", err)
 	}
-	if requests != 0 {
-		t.Fatalf("got %d AI requests, want none with a deterministic corpus sentence", requests)
+	if requests != 1 {
+		t.Fatalf("got %d AI requests, want one metadata-only request", requests)
+	}
+	if len(prompts) == 1 && !strings.Contains(prompts[0], "Fill only the missing pronunciation") {
+		t.Fatalf("request was not metadata-only: %q", prompts[0])
+	}
+	if got := result.Candidate.Metadata["pronunciation"]; got != "/ˈsɒndə/" {
+		t.Fatalf("pronunciation = %q, want /ˈsɒndə/", got)
 	}
 	if got := result.Candidate.Metadata["sentence"]; got != "The train carried a hush of strangers." {
 		t.Fatalf("deterministic corpus sentence was not preserved %q", got)
@@ -627,7 +638,7 @@ func TestWordBoostEmptyResponseIsHardLoggedError(t *testing.T) {
 		logger:           log.New(&logs, "", 0),
 		quoteJudgeClient: server.Client(),
 	}
-	_, err := service.requestWordSentence(context.Background(), "key", server.URL+"/api/v1", "model", "word: sonder")
+	_, err := service.requestWordSentence(context.Background(), "key", server.URL+"/api/v1", "model", "word: sonder", false)
 	if err == nil || !strings.Contains(err.Error(), "AI response did not include choices") {
 		t.Fatalf("expected hard empty-response error, got %v", err)
 	}
@@ -658,7 +669,7 @@ func TestWordBoostEmptyJSONSentenceIsHardError(t *testing.T) {
 		quoteJudgeClient: server.Client(),
 	}
 
-	_, err := service.requestWordSentence(context.Background(), "test-key", server.URL, "test-model", "make a sentence")
+	_, err := service.requestWordSentence(context.Background(), "test-key", server.URL, "test-model", "make a sentence", false)
 	if err == nil || !strings.Contains(err.Error(), "non-empty sentence") {
 		t.Fatalf("requestWordSentence() error = %v, want empty JSON sentence error", err)
 	}
@@ -684,7 +695,7 @@ func TestWordBoostReasoningContentIsNeverUsedAsSentence(t *testing.T) {
 		logger:           log.New(&logs, "", 0),
 		quoteJudgeClient: server.Client(),
 	}
-	_, err := service.requestWordSentence(context.Background(), "test-key", server.URL, "test-model", "make a sentence")
+	_, err := service.requestWordSentence(context.Background(), "test-key", server.URL, "test-model", "make a sentence", false)
 	if err == nil {
 		t.Fatal("expected hard error when only reasoning is returned")
 	}
@@ -1432,6 +1443,67 @@ func TestBoostWordCandidateFillsPronunciationAndRhymesGaps(t *testing.T) {
 		if strings.Contains(rhymes, unwanted) {
 			t.Fatalf("junk rhyme kept: %q in %q", unwanted, rhymes)
 		}
+	}
+}
+
+func TestBoostWordCandidateFillsPronunciationWhenSentenceExists(t *testing.T) {
+	var prompt string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var request chatCompletionRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) < 2 {
+			t.Fatalf("decode request: %v", err)
+		}
+		prompt = request.Messages[1].Content
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"pronunciation":"/feɪn/","rhymes":["drain","lane","rain","vein"]}`}}},
+		})
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TextADayAIAPIKey = "boost-key"
+	cfg.TextADayAIModels = []string{"boost-model"}
+	cfg.TextADayAIURLs = []string{server.URL + "/api/v1"}
+	var logs bytes.Buffer
+	service := &Service{
+		config:           cfg,
+		logger:           log.New(&logs, "", 0),
+		quoteJudgeClient: server.Client(),
+	}
+	candidate := model.Candidate{
+		Title: "foehn",
+		Body:  "a warm dry wind",
+		Metadata: map[string]string{
+			"definition": "a warm dry wind",
+			"sentence":   "A dry wind called the foehn swept the valley.",
+		},
+	}
+	boosted, changed, err := service.boostWordCandidate(context.Background(), model.StreamSpec{Source: model.SourceSpec{Kind: "vocab_csv"}}, candidate)
+	if err != nil {
+		t.Fatalf("boostWordCandidate: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected metadata-only boost to change the candidate")
+	}
+	if got := boosted.Metadata["sentence"]; got != candidate.Metadata["sentence"] {
+		t.Fatalf("sentence was rewritten: %q", got)
+	}
+	if got := boosted.Metadata["pronunciation"]; got != "/feɪn/" {
+		t.Fatalf("pronunciation = %q, want /feɪn/", got)
+	}
+	if got := boosted.Metadata["rhymes"]; got == "" {
+		t.Fatal("expected rhymes to be filled")
+	}
+	if !strings.Contains(prompt, "Fill only the missing pronunciation") {
+		t.Fatalf("request was not metadata-only: %q", prompt)
+	}
+	if strings.Contains(prompt, "Write one vivid example sentence") {
+		t.Fatalf("metadata-only request asked for a new sentence: %q", prompt)
 	}
 }
 

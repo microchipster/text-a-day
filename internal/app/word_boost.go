@@ -40,30 +40,33 @@ func (s *Service) wordBoostEndpoints() (string, []aiEndpoint) {
 }
 
 func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec, candidate model.Candidate) (model.Candidate, bool, error) {
-	if sentence := strings.TrimSpace(candidate.Metadata["sentence"]); sentence != "" {
-		s.logf("word sentence boost skipped word=%q using deterministic sentence", candidate.Title)
-		return candidate, false, nil
-	}
-	if examples := strings.TrimSpace(candidate.Metadata["examples"]); examples != "" {
-		items := strings.Split(examples, "\n")
-		if first := strings.TrimSpace(items[0]); first != "" {
-			boosted := candidate
-			boosted.Metadata = cloneMetadata(candidate.Metadata)
-			boosted.Metadata["sentence"] = first
-			remaining := make([]string, 0, len(items)-1)
-			for _, item := range items[1:] {
-				if item = strings.TrimSpace(item); item != "" {
-					remaining = append(remaining, item)
+	var usedDictionaryExample bool
+	if strings.TrimSpace(candidate.Metadata["sentence"]) == "" {
+		if examples := strings.TrimSpace(candidate.Metadata["examples"]); examples != "" {
+			items := strings.Split(examples, "\n")
+			if first := strings.TrimSpace(items[0]); first != "" {
+				boosted := candidate
+				boosted.Metadata = cloneMetadata(candidate.Metadata)
+				boosted.Metadata["sentence"] = first
+				remaining := make([]string, 0, len(items)-1)
+				for _, item := range items[1:] {
+					if item = strings.TrimSpace(item); item != "" {
+						remaining = append(remaining, item)
+					}
 				}
+				if len(remaining) == 0 {
+					delete(boosted.Metadata, "examples")
+				} else {
+					boosted.Metadata["examples"] = strings.Join(remaining, "\n")
+				}
+				s.logf("word sentence boost skipped word=%q using dictionary example", candidate.Title)
+				candidate = boosted
+				usedDictionaryExample = true
 			}
-			if len(remaining) == 0 {
-				delete(boosted.Metadata, "examples")
-			} else {
-				boosted.Metadata["examples"] = strings.Join(remaining, "\n")
-			}
-			s.logf("word sentence boost skipped word=%q using dictionary example", candidate.Title)
-			return boosted, true, nil
 		}
+	}
+	if strings.TrimSpace(candidate.Metadata["sentence"]) != "" {
+		return s.fillWordMetadata(ctx, spec, candidate, usedDictionaryExample)
 	}
 	apiKey, endpoints := s.wordBoostEndpoints()
 	if apiKey == "" {
@@ -74,12 +77,12 @@ func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec,
 		s.logf("word sentence boost failed word=%q error=%v", candidate.Title, err)
 		return candidate, false, err
 	}
-	prompt := wordBoostPrompt(spec, candidate)
+	prompt := wordBoostPrompt(spec, candidate, false)
 	var lastErr error
 	for _, ep := range endpoints {
 		s.logf("word sentence boost requesting enhancement for %q model=%q endpoint=%q", candidate.Title, ep.Model, ep.APIURL)
 		start := time.Now()
-		result, err := s.requestWordSentence(ctx, apiKey, ep.APIURL, ep.Model, prompt)
+		result, err := s.requestWordSentence(ctx, apiKey, ep.APIURL, ep.Model, prompt, false)
 		if err != nil {
 			s.logf("word sentence boost failed word=%q model=%q endpoint=%q in %v error=%v", candidate.Title, ep.Model, ep.APIURL, time.Since(start), err)
 			lastErr = fmt.Errorf("model %s on %s: %w", ep.Model, ep.APIURL, err)
@@ -109,6 +112,51 @@ func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec,
 	return candidate, false, lastErr
 }
 
+// fillWordMetadata fills missing pronunciation and rhymes for a candidate that
+// already has an example sentence. Failure is not fatal: the sentence stands.
+func (s *Service) fillWordMetadata(ctx context.Context, spec model.StreamSpec, candidate model.Candidate, changed bool) (model.Candidate, bool, error) {
+	needPronunciation := strings.TrimSpace(candidate.Metadata["pronunciation"]) == ""
+	needRhymes := strings.TrimSpace(candidate.Metadata["rhymes"]) == ""
+	if !needPronunciation && !needRhymes {
+		return candidate, changed, nil
+	}
+	apiKey, endpoints := s.wordBoostEndpoints()
+	if apiKey == "" {
+		s.logf("word metadata boost skipped word=%q no AI key", candidate.Title)
+		return candidate, changed, nil
+	}
+	if len(endpoints) == 0 {
+		s.logf("word metadata boost skipped word=%q no endpoints", candidate.Title)
+		return candidate, changed, nil
+	}
+	prompt := wordBoostPrompt(spec, candidate, true)
+	for _, ep := range endpoints {
+		s.logf("word metadata boost requesting pronunciation/rhymes for %q model=%q endpoint=%q", candidate.Title, ep.Model, ep.APIURL)
+		start := time.Now()
+		result, err := s.requestWordSentence(ctx, apiKey, ep.APIURL, ep.Model, prompt, true)
+		if err != nil {
+			s.logf("word metadata boost failed word=%q model=%q endpoint=%q in %v error=%v", candidate.Title, ep.Model, ep.APIURL, time.Since(start), err)
+			continue
+		}
+		boosted := candidate
+		boosted.Metadata = cloneMetadata(candidate.Metadata)
+		if needPronunciation {
+			if pronunciation := normalizeBoostedPronunciation(result.Pronunciation); pronunciation != "" {
+				boosted.Metadata["pronunciation"] = pronunciation
+			}
+		}
+		if needRhymes {
+			if rhymes := compactWordList(strings.Join(vetRhymeList(result.Rhymes), ", "), 8, 180); rhymes != "" {
+				boosted.Metadata["rhymes"] = rhymes
+			}
+		}
+		s.logf("word metadata boost completed for %q in %v (model=%s, pronunciation=%s, rhymes=%d)", candidate.Title, time.Since(start), ep.Model, boosted.Metadata["pronunciation"], len(vetRhymeList(result.Rhymes)))
+		return boosted, true, nil
+	}
+	s.logf("word metadata boost gave up word=%q keeping sentence only", candidate.Title)
+	return candidate, changed, nil
+}
+
 type wordBoostResult struct {
 	Sentence      string   `json:"sentence"`
 	Synonyms      []string `json:"synonyms"`
@@ -117,17 +165,21 @@ type wordBoostResult struct {
 	Pronunciation string   `json:"pronunciation"`
 }
 
-func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, modelName, prompt string) (wordBoostResult, error) {
-	key := requestCacheKey("word-sentence", apiKey, baseURL, modelName, prompt)
+func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, modelName, prompt string, metadataOnly bool) (wordBoostResult, error) {
+	requestKind := "word-sentence"
+	if metadataOnly {
+		requestKind = "word-metadata"
+	}
+	key := requestCacheKey(requestKind, apiKey, baseURL, modelName, prompt)
 	if cached, ok, backoff := s.cachedRequest(key, cacheNow()); ok {
 		var result wordBoostResult
 		if err := json.Unmarshal([]byte(cached), &result); err == nil {
-			if strings.TrimSpace(result.Sentence) != "" {
-				s.logf("word sentence boost cache hit model=%q", modelName)
+			if (metadataOnly && (result.Pronunciation != "" || len(result.Rhymes) > 0)) || (!metadataOnly && strings.TrimSpace(result.Sentence) != "") {
+				s.logf("word boost cache hit model=%q", modelName)
 				return result, nil
 			}
-			s.logf("word sentence boost cache invalid model=%q error=empty sentence", modelName)
-		} else if strings.TrimSpace(cached) != "" {
+			s.logf("word boost cache invalid model=%q", modelName)
+		} else if strings.TrimSpace(cached) != "" && !metadataOnly {
 			sentence := normalizeWordSentence(cached)
 			if sentence != "" {
 				s.logf("word sentence boost legacy cache hit model=%q", modelName)
@@ -139,13 +191,17 @@ func (s *Service) requestWordSentence(ctx context.Context, apiKey, baseURL, mode
 		s.logf("word sentence boost blocked by failure backoff model=%q", modelName)
 		return wordBoostResult{}, errors.New("word sentence request is in failure backoff")
 	}
+	systemPrompt := "You improve vocabulary example sentences and missing word metadata. Return JSON only. The response always contains a \"sentence\" (one polished example sentence). If the prompt provides a pronunciation or rhymes, copy them into the JSON unchanged; if either is absent from the prompt, add it: \"pronunciation\" as standard IPA in slashes (e.g. \"/feɪn/\"), and \"rhymes\" as 4-8 real, plain, common rhyming words. Keep the sentence faithful, vivid, and natural. If unsure, lightly polish the existing sentence rather than changing the meaning."
+	if metadataOnly {
+		systemPrompt = "You fill missing vocabulary metadata only. Return JSON only with \"pronunciation\" as standard IPA in slashes (e.g. \"/feɪn/\") and \"rhymes\" as 4-8 real, plain, common rhyming words. Do not rewrite or include an example sentence."
+	}
 	requestBody := chatCompletionRequest{
 		Model:       modelName,
 		Temperature: 0.6,
 		TopP:        1,
 		MaxTokens:   1024,
 		Messages: []chatMessage{
-			{Role: "system", Content: "You improve vocabulary example sentences and missing word metadata. Return JSON only. The response always contains a \"sentence\" (one polished example sentence). If the prompt provides a pronunciation or rhymes, copy them into the JSON unchanged; if either is absent from the prompt, add it: \"pronunciation\" as standard IPA in slashes (e.g. \"/feɪn/\"), and \"rhymes\" as 4-8 real, plain, common rhyming words. Keep the sentence faithful, vivid, and natural. If unsure, lightly polish the existing sentence rather than changing the meaning."},
+			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: prompt},
 		},
 	}
@@ -217,9 +273,11 @@ func decodeWordBoost(raw string) (wordBoostResult, error) {
 		jsonText = raw[start : end+1]
 	}
 	var result wordBoostResult
-	if err := json.Unmarshal([]byte(jsonText), &result); err == nil && strings.TrimSpace(result.Sentence) != "" {
+	if err := json.Unmarshal([]byte(jsonText), &result); err == nil {
 		polishWordBoostResult(&result)
-		return result, nil
+		if result.Sentence != "" || result.Pronunciation != "" || len(result.Rhymes) > 0 {
+			return result, nil
+		}
 	}
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(jsonText), &payload); err == nil {
@@ -239,6 +297,10 @@ func decodeWordBoost(raw string) (wordBoostResult, error) {
 					return result, nil
 				}
 			}
+		}
+		if result.Pronunciation != "" || len(result.Rhymes) > 0 {
+			polishWordBoostResult(&result)
+			return result, nil
 		}
 		return wordBoostResult{}, errors.New("AI response JSON did not include a non-empty sentence")
 	}
@@ -655,12 +717,18 @@ func minInt(left, right int) int {
 	return right
 }
 
-func wordBoostPrompt(spec model.StreamSpec, candidate model.Candidate) string {
+func wordBoostPrompt(spec model.StreamSpec, candidate model.Candidate, metadataOnly bool) string {
 	var builder strings.Builder
-	builder.WriteString("Write one vivid example sentence for this vocabulary word.\n")
-	builder.WriteString("Use creative license, but stay faithful to the meaning. Make it memorable, stylish, and natural.\n")
-	builder.WriteString("Return JSON only as {\"sentence\":\"...\",\"pronunciation\":\"/.../\",\"rhymes\":[\"...\"]}. Give the example sentence in \"sentence\".\n")
-	builder.WriteString("Provide \"pronunciation\" and \"rhymes\" only when the cited clues omit them. Put the pronunciation in standard IPA between slashes, e.g. \"/feɪn/\". Give 4-8 true, real, plain, common rhyming words. Do not add bullets, commentary, or more than one example sentence.\n\n")
+	if metadataOnly {
+		builder.WriteString("Fill only the missing pronunciation and rhyme metadata for this vocabulary word.\n")
+		builder.WriteString("Do not rewrite or include an example sentence. Return JSON only as {\"pronunciation\":\"/.../\",\"rhymes\":[\"...\"]}.\n")
+		builder.WriteString("Put the pronunciation in standard IPA between slashes, e.g. \"/feɪn/\". Give 4-8 true, real, plain, common rhyming words. If the cited clue already has one of these values, copy it unchanged.\n\n")
+	} else {
+		builder.WriteString("Write one vivid example sentence for this vocabulary word.\n")
+		builder.WriteString("Use creative license, but stay faithful to the meaning. Make it memorable, stylish, and natural.\n")
+		builder.WriteString("Return JSON only as {\"sentence\":\"...\",\"pronunciation\":\"/.../\",\"rhymes\":[\"...\"]}. Give the example sentence in \"sentence\".\n")
+		builder.WriteString("Provide \"pronunciation\" and \"rhymes\" only when the cited clues omit them. Put the pronunciation in standard IPA between slashes, e.g. \"/feɪn/\". Give 4-8 true, real, plain, common rhyming words. Do not add bullets, commentary, or more than one example sentence.\n\n")
+	}
 	fmt.Fprintf(&builder, "stream: %s\n", spec.ID)
 	fmt.Fprintf(&builder, "word: %s\n", strings.TrimSpace(candidate.Title))
 	if meaning := strings.TrimSpace(candidate.Metadata["meaning"]); meaning != "" {
