@@ -405,6 +405,19 @@ func (s *Store) NeverShow(itemID string) bool {
 	return false
 }
 
+// SelectionsFor returns every selection record for a stream and room.
+func (s *Store) SelectionsFor(streamID, roomID string) []model.SelectionRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := make([]model.SelectionRecord, 0, len(s.state.Selections))
+	for _, rec := range s.state.Selections {
+		if rec.StreamID == streamID && (roomID == "" || rec.RoomID == roomID) {
+			result = append(result, rec)
+		}
+	}
+	return result
+}
+
 func (s *Store) RecentSelections(streamID string, limit int) []model.SelectionRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()

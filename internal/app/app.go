@@ -517,7 +517,13 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 	choice := model.Candidate{}
 	decision := selection.Decision{}
 	selected := false
-	if s.isQuoteSource(spec) {
+	if s.isQuoteDBSource(spec) {
+		choice, decision, err = s.pickNextQuoteDB(ctx, now, spec, candidates, state)
+		if err != nil {
+			return "", err
+		}
+		selected = true
+	} else if s.isQuoteSource(spec) {
 		for attempts := 0; attempts < len(candidates); attempts++ {
 			choice, decision, err = s.selector.PickNext(now, streamID, s.selectionRoomID(spec), candidates, s.store, excludedID, excludedFingerprint)
 			if err != nil {
@@ -587,6 +593,9 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 }
 
 func (s *Service) pickStreamCandidate(ctx context.Context, now time.Time, spec model.StreamSpec, candidates []model.Candidate, state model.StreamState, useTrends bool) (model.Candidate, selection.Decision, []string, bool, error) {
+	if s.isQuoteDBSource(spec) {
+		return s.pickQuoteDBCandidate(ctx, now, spec, candidates, state, useTrends)
+	}
 	if s.isWordSource(spec) {
 		if strings.TrimSpace(s.config.TextADayAIAPIKey) == "" {
 			candidates = candidatesWithExamples(candidates)
@@ -871,7 +880,7 @@ func isWordKind(kind string) bool {
 
 func isQuoteKind(kind string) bool {
 	kind = normalizeKind(kind)
-	return kind == "quote_csv" || kind == "quote" || kind == "quote_text"
+	return kind == "quote_csv" || kind == "quote" || kind == "quote_text" || kind == "quote_db"
 }
 
 func isTextADaySpec(spec model.StreamSpec) bool {
@@ -1144,6 +1153,12 @@ func (s *Service) sourceFor(spec model.StreamSpec) (feeds.Source, error) {
 	switch feeds.NormalizeKind(spec.Source.Kind) {
 	case "static":
 		source = &feeds.StaticSource{Spec: spec.Source}
+	case "quote_db":
+		if strings.TrimSpace(spec.Source.Path) == "" {
+			return nil, fmt.Errorf("quote stream %q requires source path", spec.ID)
+		}
+		spec.Source.Path = s.resolveDataPath(spec.Source.Path, "")
+		source = &feeds.QuoteDBSource{Spec: spec.Source}
 	case "csv", "quote_csv", "quote", "quote_text", "quote_plaintext", "vocab_csv", "vocab":
 		if normalizeKind(spec.Source.Kind) == "quote_text" || normalizeKind(spec.Source.Kind) == "quote_plaintext" {
 			if strings.TrimSpace(spec.Source.Path) == "" && strings.TrimSpace(spec.Source.URL) == "" {
