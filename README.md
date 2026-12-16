@@ -27,7 +27,7 @@ feeds, optionally run through AI enrichment.
 
 ## Build
 
-Requires Go 1.26 or newer.
+Requires Go 1.25 or newer.
 
 ```sh
 go build -tags matrix -trimpath -ldflags "-s -w" -o textaday ./cmd/textaday

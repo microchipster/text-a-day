@@ -1,39 +1,62 @@
-# Quote Corpus Deployment
+# Quote Corpus
 
-Quote corpus is deployment-supplied. `text-a-day` does not ship Quotes-500K in
-its repository or container image. This keeps dataset licensing review with
-each deployer.
+The Quote of the Day stream reads a vetted SQLite corpus, `fixtures/quotes.db`.
+The bundled corpus has 19,987 quotes from ~7,200 authors:
 
-Download the dataset from the source you reviewed, place the resulting CSV on
-the Matrix host, and point Ansible at that exact file:
+- 9,995 Goodreads (50%)
+- 6,994 Wikiquote (35%)
+- 2,998 Project Gutenberg (15%)
 
-```yaml
-matrix_bot_text_a_day_quote_corpus_server_path: /matrix/shared/text-a-day/quotes.csv
-```
+Every row carries quote, author, work, locator, tags, origin, source URL and a
+1-5 quality score. Rows scoring under 3 after enrichment were dropped.
 
-`server_path` means path on target Matrix host. It is not a Docker path, a
-directory, or a glob. Role fails before installation when variable is empty,
-file is missing, file is not regular, or file has zero size. Role derives the
-destination filename from source path basename, copies file to managed data
-directory, and generated bot config reads it inside container at
-`/data/quotes.csv` for example path above.
+## Runtime behaviour
 
-Expected CSV contains quote text and author columns. Existing parser accepts
-common names such as `quote`/`text` and `author`; retain source CSV unchanged
-when possible.
+- Source kind is `quote_db`; path is `/data/quotes.db`.
+- A quote is never shown twice. History is kept forever in the bot's own store.
+- Author policy: at most 22 quotes per author over the corpus lifetime and a
+  90-day cooldown. When nothing is eligible the cooldown relaxes
+  (90/30/10/3/0 days, then cap 25, then unlimited).
+- Trends bias matches trend terms against tags first, then quote text, offers
+  a window of 40 to one model pick, and requires a lexical trend match. Any
+  failure or non-match falls back to the deterministic weighted quality pick.
+- Fallback chain: `/data/quotes.db` -> `/data/quotes.snapshot.db` -> embedded
+  500-quote seed in the binary (`internal/feeds/seed_quotes.json`). A missing
+  corpus never produces an empty day.
+- No per-post AI judge runs for `quote_db`; quality ranking happened offline.
 
-## Source And Attribution
+## Deployment
 
-Current community source trail:
+The Ansible role bundles `files/quotes.db` and `files/quotes.snapshot.db`, so
+the stream works with no extra data download. The role copies them to the data
+directory automatically. Set `matrix_bot_text_a_day_quote_corpus_server_path`
+to a host path only when overriding the bundled corpus.
 
-- Hugging Face dataset: <https://huggingface.co/datasets/jstet/quotes-500k>
-- Kaggle source: <https://www.kaggle.com/datasets/manann/quotes-500k?resource=download>
-- Original repository: <https://github.com/ShivaliGoel/Quotes-500K>
-- Paper: Goel, S., Madhok, R., & Garg, S. (2018). *Proposing Contextually
-  Relevant Quotes for Images*. Advances in Information Retrieval. Springer.
-  <https://doi.org/10.1007/978-3-319-76941-7_49>
+Source data is in this repository:
 
-Review the dataset page, Kaggle terms, original repository, and any included
-notices before deployment. Preserve applicable attribution and license notices.
-This project does not determine or guarantee licensing for third-party quote
-content. Deployer remains responsible for lawful acquisition and use.
+- `fixtures/quotes.db` — shipped corpus
+- `fixtures/quotes.snapshot.db` — snapshot fallback
+- `internal/feeds/seed_quotes.json` — embedded 500-quote fallback
+- `fixtures/quote-review/top800.txt`, `fixtures/quote-review/random100.txt` —
+  human review samples
+- `tools/quote-corpus/` — reproducible harvest, screen, score, enrich,
+  pairwise and DB build pipeline; set `VENICE_API_KEY` for scoring runs
+  (raw harvest caches are not committed)
+
+## Corpus build summary
+
+1. Harvest: Goodreads CSV, Wikiquote raw pages, Project Gutenberg texts.
+2. Deterministic screen: length 20-200, single sentence, no dialogue/ellipsis/
+   citation text/dangling pronouns, author + work where available, duplicate
+   fingerprints, quote-mill blocklist.
+3. Offline LLM scoring with an anchored 1-5 rubric and work/author context.
+4. Fixed 30-theme tagging during enrichment.
+5. Wave 1 selection by direct scoring; 4-round pairwise tournament on the
+   top 512; merge and normalize authors; drop combined score <3.
+6. Freeze the SQLite DB and seed; deploy.
+
+## Attribution and licensing
+
+Quotes themselves are short attributed excerpts or public-domain text. The
+corpus compilation is maintained for this project; deployers remain
+responsible for their own use.
