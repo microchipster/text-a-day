@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 # -- Build textaday (with Go) --
-FROM golang:1.26-alpine3.23 AS go-builder
+FROM golang:1.27.3-alpine3.24 AS go-builder
 RUN apk add --no-cache git ca-certificates build-base olm-dev zlib-dev
 
 WORKDIR /build
@@ -16,7 +16,7 @@ COPY fixtures/. fixtures/.
 RUN chmod +x ./build-go.sh ./docker-run.sh && ./build-go.sh
 
 # -- Run textaday --
-FROM alpine:3.23
+FROM alpine:3.25
 
 ENV UID=1337 \
     GID=1337 \
