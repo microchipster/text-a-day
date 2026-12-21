@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"textaday/internal/archive"
 	"textaday/internal/config"
 	"textaday/internal/feeds"
 	"textaday/internal/management"
@@ -43,6 +44,7 @@ type Service struct {
 	selector         *selection.Engine
 	feeds            map[string]feeds.Source
 	textADay         *textadayfeed.Engine
+	archive          *archive.Store
 	manager          *management.Handler
 	location         *time.Location
 	configPath       string
@@ -96,6 +98,18 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 	if err != nil {
 		return nil, err
 	}
+	archivePath := strings.TrimSpace(cfg.ArchivePath)
+	if archivePath == "" {
+		archivePath = filepath.Join(cfg.DataDir, "history.db")
+	}
+	var archiveStore *archive.Store
+	if _, statErr := os.Stat(archivePath); statErr == nil {
+		if opened, openErr := archive.Open(archivePath); openErr == nil {
+			archiveStore = opened
+		} else {
+			logger.Printf("archive unavailable at %s: %v", archivePath, openErr)
+		}
+	}
 	svc := &Service{
 		logger:           logger,
 		config:           cfg,
@@ -104,6 +118,7 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 		selector:         selector,
 		feeds:            map[string]feeds.Source{},
 		textADay:         textADay,
+		archive:          archiveStore,
 		location:         loc,
 		configPath:       configPath,
 	}
@@ -201,7 +216,7 @@ func (s *Service) ensureAdminDMRooms(ctx context.Context) error {
 		return nil
 	}
 
-	spaceID, err := s.poster.EnsureSpace(ctx, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName)
+	spaceID, err := s.ensureSpace(ctx)
 	if err != nil {
 		return fmt.Errorf("ensure shared space for admin onboarding: %w", err)
 	}
@@ -368,8 +383,18 @@ func (s *Service) RunStream(ctx context.Context, streamID string, now time.Time)
 	var err error
 	if s.isTextADay(spec) {
 		res, err = s.runTextADay(ctx, spec, now)
+	} else if s.isTodayInHistory(spec) {
+		res, err = s.runTodayInHistory(ctx, spec, now)
 	} else {
 		res, err = s.runStream(ctx, spec, now)
+	}
+	if err != nil && s.archive != nil && s.supportsArchiveFallback(spec) {
+		if fallbackRes, fallbackErr := s.runArchiveFallback(ctx, spec, now); fallbackErr == nil {
+			s.logger.Printf("stream %s: primary run failed (%v); used archive fallback", streamID, err)
+			return fallbackRes, nil
+		} else {
+			s.logger.Printf("stream %s: archive fallback failed: %v", streamID, fallbackErr)
+		}
 	}
 	if err != nil {
 		s.logger.Printf("stream %s: run failed in %v: %v", streamID, time.Since(start), err)
@@ -475,6 +500,15 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 		}
 	}
 	last, hasLast := s.store.LastShown(streamID)
+	if s.isTodayInHistory(spec) {
+		res, err := s.runTodayInHistory(ctx, spec, now)
+		if err != nil {
+			s.logger.Printf("stream %s: next failed in %v: %v", streamID, time.Since(start), err)
+		} else {
+			s.logger.Printf("stream %s: next completed in %v: %s", streamID, time.Since(start), res)
+		}
+		return res, err
+	}
 	if s.isTextADay(spec) {
 		res, err := s.runTextADay(ctx, spec, now)
 		if err != nil {
@@ -506,6 +540,7 @@ func (s *Service) NextStream(ctx context.Context, streamID string, now time.Time
 	}
 	if s.isQuoteSource(spec) {
 		candidates = attributableQuotes(candidates)
+		candidates = s.filterArchivedQuotes(ctx, candidates)
 	}
 	if len(candidates) == 0 {
 		return "", fmt.Errorf("stream %q has no candidates", streamID)
@@ -797,6 +832,110 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	return fmt.Sprintf("posted %s to %s (%s)", spec.ID, roomID, choice.ItemID), nil
 }
 
+func (s *Service) supportsArchiveFallback(spec model.StreamSpec) bool {
+	return spec.ID == "text-a-day" || spec.ID == "word-of-the-day"
+}
+
+func (s *Service) runArchiveFallback(ctx context.Context, spec model.StreamSpec, now time.Time) (string, error) {
+	candidates, err := s.archive.Candidates(ctx, spec.ID, now.AddDate(-1, 0, 0), 500)
+	if err != nil {
+		return "", err
+	}
+	recent := s.store.RecentSelections(spec.ID, 10000)
+	seenItem := map[string]struct{}{}
+	seenFingerprint := map[string]struct{}{}
+	for _, rec := range recent {
+		if rec.ItemID != "" {
+			seenItem[rec.ItemID] = struct{}{}
+		}
+		if rec.ContentFingerprint != "" {
+			seenFingerprint[rec.ContentFingerprint] = struct{}{}
+		}
+	}
+	var choice model.Candidate
+	found := false
+	for _, candidate := range candidates {
+		if _, ok := seenItem[candidate.ItemID]; ok {
+			continue
+		}
+		if fp := candidate.Fingerprint(); fp != "" {
+			if _, ok := seenFingerprint[fp]; ok {
+				continue
+			}
+		}
+		choice = candidate
+		found = true
+		break
+	}
+	if !found {
+		return "", fmt.Errorf("no eligible archive item older than one year for stream %q", spec.ID)
+	}
+	roomID, err := s.ensureRoom(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	raw := rawCandidate(spec, choice)
+	rendered := renderCandidate(spec, raw, now)
+	post := rendered.AsPost(spec.ID, roomID)
+	if err := s.poster.Post(ctx, post); err != nil {
+		return "", err
+	}
+	rec := model.SelectionRecord{
+		StreamID:           spec.ID,
+		RoomID:             roomID,
+		SourceID:           "archive",
+		ItemID:             raw.ItemID,
+		ContentFingerprint: raw.Fingerprint(),
+		Title:              raw.Title,
+		Body:               raw.Body,
+		Messages:           append([]string(nil), raw.Messages...),
+		Status:             "shown",
+		Reason:             "archive fallback",
+		SelectedAt:         now.UTC(),
+		ShownAt:            now.UTC(),
+		Weight:             raw.Weight,
+		Metadata:           raw.Metadata,
+	}
+	if err := s.store.RecordSelection(rec); err != nil {
+		return "", err
+	}
+	state := s.store.StreamState(spec.ID)
+	state.StreamID = spec.ID
+	state.RoomID = roomID
+	state.SpaceID = spec.Room.SpaceID
+	state.LastRunAt = now.UTC()
+	state.LastItemID = raw.ItemID
+	if err := s.store.UpdateStreamState(state); err != nil {
+		return "", err
+	}
+	s.logger.Printf("stream %s: posted archive fallback %s (archived %s) to room %s", spec.ID, raw.ItemID, raw.Metadata["archive_posted_at"], roomID)
+	return fmt.Sprintf("posted %s to %s (archive fallback %s)", spec.ID, roomID, raw.ItemID), nil
+}
+
+func (s *Service) filterArchivedQuotes(ctx context.Context, candidates []model.Candidate) []model.Candidate {
+	if s.archive == nil {
+		return candidates
+	}
+	kept := make([]model.Candidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		quote := strings.TrimSpace(candidate.Metadata["quote"])
+		author := strings.TrimSpace(candidate.Metadata["author"])
+		if author == "" {
+			author = strings.TrimSpace(candidate.Title)
+		}
+		if quote != "" {
+			posted, err := s.archive.HasQuote(ctx, quote, author)
+			if err != nil {
+				s.logger.Printf("archive quote check failed: %v", err)
+			} else if posted {
+				continue
+			}
+		}
+		kept = append(kept, candidate)
+	}
+	return kept
+}
+
 func candidateFromRecord(spec model.StreamSpec, rec model.SelectionRecord) model.Candidate {
 	candidate := model.Candidate{StreamID: rec.StreamID, SourceID: rec.SourceID, ItemID: rec.ItemID, Title: rec.Title, Body: rec.Body, Messages: append([]string(nil), rec.Messages...), Weight: rec.Weight, Metadata: cloneMetadata(rec.Metadata)}
 	if isWordKind(spec.Source.Kind) {
@@ -979,6 +1118,23 @@ func attributableQuotes(candidates []model.Candidate) []model.Candidate {
 	return filtered
 }
 
+func (s *Service) ensureSpace(ctx context.Context) (string, error) {
+	spaceID, err := s.poster.EnsureSpace(ctx, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName)
+	if err != nil {
+		return "", err
+	}
+	if avatarURL := strings.TrimSpace(s.config.SharedSpaceAvatarURL); avatarURL != "" {
+		if setter, ok := s.poster.(interface {
+			SetRoomAvatar(context.Context, string, string) error
+		}); ok {
+			if err := setter.SetRoomAvatar(ctx, spaceID, avatarURL); err != nil {
+				return "", fmt.Errorf("set shared space avatar: %w", err)
+			}
+		}
+	}
+	return spaceID, nil
+}
+
 func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string, error) {
 	if spec.Room.RoomID != "" {
 		if spec.Kind == model.StreamKindPublic {
@@ -988,7 +1144,7 @@ func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string
 			}
 			spaceID := spec.Room.SpaceID
 			if spaceID == "" {
-				spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName)
+				spaceID, err = s.ensureSpace(ctx)
 				if err != nil {
 					return "", err
 				}
@@ -997,6 +1153,15 @@ func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string
 			}); ok {
 				if err := reconciler.ReconcilePublicSpace(ctx, spaceID, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName); err != nil {
 					return "", err
+				}
+				if avatarURL := strings.TrimSpace(s.config.SharedSpaceAvatarURL); avatarURL != "" {
+					if setter, ok := s.poster.(interface {
+						SetRoomAvatar(context.Context, string, string) error
+					}); ok {
+						if err := setter.SetRoomAvatar(ctx, spaceID, avatarURL); err != nil {
+							return "", fmt.Errorf("set shared space avatar: %w", err)
+						}
+					}
 				}
 			}
 			if err := s.poster.AddRoomToSpace(ctx, spaceID, roomID); err != nil {
@@ -1020,7 +1185,7 @@ func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string
 			}
 			spaceID := room.SpaceID
 			if spaceID == "" {
-				spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName)
+				spaceID, err = s.ensureSpace(ctx)
 				if err != nil {
 					return "", err
 				}
@@ -1029,6 +1194,15 @@ func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string
 			}); ok {
 				if err := reconciler.ReconcilePublicSpace(ctx, spaceID, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName); err != nil {
 					return "", err
+				}
+				if avatarURL := strings.TrimSpace(s.config.SharedSpaceAvatarURL); avatarURL != "" {
+					if setter, ok := s.poster.(interface {
+						SetRoomAvatar(context.Context, string, string) error
+					}); ok {
+						if err := setter.SetRoomAvatar(ctx, spaceID, avatarURL); err != nil {
+							return "", fmt.Errorf("set shared space avatar: %w", err)
+						}
+					}
 				}
 			}
 			if err := s.poster.AddRoomToSpace(ctx, spaceID, roomID); err != nil {
@@ -1048,7 +1222,7 @@ func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string
 	spaceID := spec.Room.SpaceID
 	if spec.Kind == model.StreamKindPublic {
 		if spaceID == "" {
-			spaceID, err = s.poster.EnsureSpace(ctx, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName)
+			spaceID, err = s.ensureSpace(ctx)
 			if err != nil {
 				return "", err
 			}
@@ -1057,6 +1231,15 @@ func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string
 		}); ok {
 			if err := reconciler.ReconcilePublicSpace(ctx, spaceID, s.config.SharedSpaceName, s.config.SharedSpaceDisplayName); err != nil {
 				return "", err
+			}
+			if avatarURL := strings.TrimSpace(s.config.SharedSpaceAvatarURL); avatarURL != "" {
+				if setter, ok := s.poster.(interface {
+					SetRoomAvatar(context.Context, string, string) error
+				}); ok {
+					if err := setter.SetRoomAvatar(ctx, spaceID, avatarURL); err != nil {
+						return "", fmt.Errorf("set shared space avatar: %w", err)
+					}
+				}
 			}
 		}
 		if err := s.poster.AddRoomToSpace(ctx, spaceID, roomID); err != nil {
@@ -1108,7 +1291,7 @@ func (s *Service) RegisterStream(ctx context.Context, spec model.StreamSpec) err
 		return err
 	}
 	delete(s.feeds, spec.ID)
-	if s.isTextADay(spec) {
+	if s.isTextADay(spec) || s.isTodayInHistory(spec) {
 		return s.store.RegisterSpec(spec)
 	}
 	if err := s.store.RegisterSpec(spec); err != nil {
@@ -1136,7 +1319,7 @@ func (s *Service) UpdateStreamSource(ctx context.Context, streamID string, sourc
 		return err
 	}
 	delete(s.feeds, streamID)
-	if s.isTextADay(spec) {
+	if s.isTextADay(spec) || s.isTodayInHistory(spec) {
 		return s.store.RegisterSpec(spec)
 	}
 	return s.store.RegisterSpec(spec)
@@ -1179,6 +1362,8 @@ func (s *Service) sourceFor(spec model.StreamSpec) (feeds.Source, error) {
 		source = &feeds.BookSource{Spec: spec.Source}
 	case "json":
 		source = &feeds.JSONSource{Spec: spec.Source}
+	case "apod", "nasa_apod", "nasa_image_of_day":
+		source = &feeds.APODSource{Spec: spec.Source}
 	default:
 		return nil, feeds.UnknownKindError(spec.Source.Kind)
 	}
@@ -1595,12 +1780,105 @@ func (s *Service) FormatDMCommand(ctx context.Context, userID, input string) (st
 	return s.FormatDMCommandStream(ctx, userID, input, nil)
 }
 
+func (s *Service) isAdminUser(userID string) bool {
+	userID = strings.TrimSpace(userID)
+	for _, admin := range s.config.MatrixPublicAdminUserIDs {
+		if strings.TrimSpace(admin) == userID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) submitQuote(userID, input string) (string, error) {
+	text := strings.TrimSpace(input)
+	if len(text) < 8 {
+		return "usage: submit <quote text> — <author>", nil
+	}
+	dir := filepath.Join(s.config.DataDir, "submissions")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return "submit quote: " + err.Error(), nil
+	}
+	name := strings.NewReplacer(":", "_", "/", "_", "@", "", "!", "").Replace(userID)
+	entry := fmt.Sprintf("%s\t%s\n", time.Now().UTC().Format(time.RFC3339), strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " "))
+	file, err := os.OpenFile(filepath.Join(dir, name+".tsv"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
+	if err != nil {
+		return "submit quote: " + err.Error(), nil
+	}
+	defer file.Close()
+	if _, err := file.WriteString(entry); err != nil {
+		return "submit quote: " + err.Error(), nil
+	}
+	return "quote submitted for review", nil
+}
+
+func (s *Service) prepareNonAdminDMCommand(ctx context.Context, userID, input string) (string, string, error) {
+	if s.isAdminUser(userID) {
+		return input, "", nil
+	}
+	fields := strings.Fields(strings.TrimSpace(input))
+	if len(fields) == 0 {
+		return input, "", nil
+	}
+	command := strings.ToLower(fields[0])
+	switch command {
+	case "help", "streams", "status":
+		return input, "", nil
+	case "histogram":
+		return input, "", nil
+	case "submit":
+		rest := strings.TrimSpace(input[len(fields[0]):])
+		rest = strings.TrimSpace(strings.TrimPrefix(rest, "quote"))
+		out, err := s.submitQuote(userID, rest)
+		return "", out, err
+	case "create":
+		if len(fields) < 3 || !strings.EqualFold(fields[1], "private") {
+			return "", "non-admin users may only create private streams: create private <id> <name...>", nil
+		}
+		hasUser := false
+		for _, field := range fields {
+			if field == "--user" {
+				hasUser = true
+				break
+			}
+		}
+		if !hasUser {
+			input = strings.TrimSpace(input) + " --user " + userID
+		}
+		return input, "", nil
+	case "uninstall":
+		return "", "permission denied: uninstall is administrator-only", nil
+	}
+	streamID := ""
+	switch command {
+	case "run", "repeat", "next", "schedule", "history", "feedback", "feedbacks", "deploy", "undeploy", "source", "invite", "join":
+		if len(fields) >= 2 {
+			streamID = fields[1]
+		}
+	default:
+		return "", fmt.Sprintf("permission denied: command %q is not available in user DMs", command), nil
+	}
+	spec, ok := s.ConfiguredStream(streamID)
+	if !ok || strings.TrimSpace(spec.Owner) != strings.TrimSpace(userID) {
+		return "", fmt.Sprintf("permission denied: stream %q is not yours", streamID), nil
+	}
+	return input, "", nil
+}
+
 func (s *Service) FormatDMCommandStream(ctx context.Context, userID, input string, send func(string) error) (string, error) {
 	if userID == "" {
 		return "user id is required", nil
 	}
 	s.logger.Printf("control plane: handling DM command %q for %s (streamed=%t)", input, userID, send != nil)
 	start := time.Now()
+	prepared, immediate, err := s.prepareNonAdminDMCommand(ctx, userID, input)
+	if err != nil {
+		return "", err
+	}
+	if immediate != "" || prepared == "" {
+		return immediate, nil
+	}
+	input = prepared
 	fields := strings.Fields(strings.TrimSpace(input))
 	if len(fields) > 0 && strings.EqualFold(fields[0], "histogram") {
 		if len(fields) < 2 {

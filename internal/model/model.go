@@ -59,6 +59,7 @@ type SelectionSpec struct {
 type StreamSpec struct {
 	ID        string        `json:"id"`
 	Name      string        `json:"name"`
+	Owner     string        `json:"owner,omitempty"`
 	Kind      StreamKind    `json:"kind"`
 	Enabled   *bool         `json:"enabled,omitempty"`
 	Room      RoomSpec      `json:"room"`

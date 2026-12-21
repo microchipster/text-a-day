@@ -79,6 +79,7 @@ func (p *MemoryPoster) RemoveRoomFromSpace(context.Context, string, string) erro
 func (p *MemoryPoster) LeaveRoom(context.Context, string) error                   { return nil }
 func (p *MemoryPoster) InviteUser(context.Context, string, string) error          { return nil }
 func (p *MemoryPoster) InviteUserToSpace(context.Context, string, string) error   { return nil }
+func (p *MemoryPoster) SetRoomAvatar(context.Context, string, string) error       { return nil }
 func (p *MemoryPoster) UserInRoom(context.Context, string, string) (bool, error)  { return false, nil }
 func (p *MemoryPoster) EnsureDMRoom(_ context.Context, userID string) (string, error) {
 	if userID == "" {

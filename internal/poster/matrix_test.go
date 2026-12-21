@@ -893,6 +893,8 @@ func TestMatrixPosterEnsuresShortDMName(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
 			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/profile/") && strings.HasSuffix(r.URL.Path, "/displayname"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"displayname": "textaday"})
 		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/createRoom":
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -936,7 +938,7 @@ func TestMatrixPosterEnsuresShortDMName(t *testing.T) {
 	if _, err := poster.EnsureDMRoom(context.Background(), "@admin:example.com"); err != nil {
 		t.Fatalf("reconcile DM: %v", err)
 	}
-	if len(names) != 2 || names[0] != "Text-a-day" || names[1] != "Text-a-day" {
+	if len(names) != 2 || names[0] != "textaday" || names[1] != "textaday" {
 		t.Fatalf("unexpected room names: %v", names)
 	}
 }

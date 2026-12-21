@@ -399,7 +399,7 @@ func (h *Handler) create(ctx context.Context, args []string, now time.Time) (str
 			return "a corresponding public room already includes this user; retry with --force to create a duplicate private room", nil
 		}
 	}
-	stream := model.StreamSpec{ID: streamID, Name: name, Kind: model.StreamKind(kind), Room: model.RoomSpec{Name: name, Kind: kind}, Schedule: model.ScheduleSpec{DailyAt: "09:00", Timezone: "UTC"}, Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128}, CreatedAt: now, UpdatedAt: now}
+	stream := model.StreamSpec{ID: streamID, Name: name, Owner: userID, Kind: model.StreamKind(kind), Room: model.RoomSpec{Name: name, Kind: kind}, Schedule: model.ScheduleSpec{DailyAt: "09:00", Timezone: "UTC"}, Selection: model.SelectionSpec{FreshFirst: true, RepeatDelayDays: 3650, MaxCandidates: 128}, CreatedAt: now, UpdatedAt: now}
 	if mirrorID != "" {
 		if kind != string(model.StreamKindPrivate) {
 			return "--mirror is only valid for private streams", nil
@@ -422,6 +422,11 @@ func (h *Handler) create(ctx context.Context, args []string, now time.Time) (str
 	}
 	if err := h.cp.SetRoom(ctx, streamID, roomID, ""); err != nil {
 		return "set room: " + err.Error(), nil
+	}
+	if kind == string(model.StreamKindPrivate) && userID != "" {
+		if err := h.cp.InviteUser(ctx, streamID, userID); err != nil {
+			return fmt.Sprintf("created private stream %s room=%s, but invite failed: %v", streamID, roomID, err), nil
+		}
 	}
 	return fmt.Sprintf("created %s stream %s room=%s", kind, streamID, roomID), nil
 }

@@ -386,7 +386,7 @@ func candidateTrendTerms(candidate model.Candidate, terms []trendsTerm) []string
 }
 
 func candidateTrendTokens(candidate model.Candidate) map[string]struct{} {
-	values := []string{candidate.Title, candidate.Metadata["word"], candidate.Metadata["definition"], candidate.Metadata["meaning"], candidate.Metadata["synonyms"], candidate.Metadata["semantic_field"], candidate.Metadata["sentence"]}
+	values := []string{candidate.Title, candidate.Body, candidate.Metadata["word"], candidate.Metadata["definition"], candidate.Metadata["meaning"], candidate.Metadata["synonyms"], candidate.Metadata["semantic_field"], candidate.Metadata["sentence"], candidate.Metadata["event_text"]}
 	text := strings.ToLower(strings.Join(values, " "))
 	tokens := make(map[string]struct{})
 	for _, token := range strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) }) {

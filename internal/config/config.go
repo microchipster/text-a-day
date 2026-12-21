@@ -24,6 +24,7 @@ type Config struct {
 	ManagementRoom           string             `json:"management_room"`
 	SharedSpaceName          string             `json:"shared_space_name"`
 	SharedSpaceDisplayName   string             `json:"shared_space_display_name"`
+	SharedSpaceAvatarURL     string             `json:"shared_space_avatar_url,omitempty"`
 	DefaultDailyTime         string             `json:"default_daily_time"`
 	MatrixHomeserver         string             `json:"matrix_homeserver"`
 	MatrixAccessToken        string             `json:"matrix_access_token"`
@@ -38,6 +39,7 @@ type Config struct {
 	QuoteAIURLs              []string           `json:"quote_ai_urls,omitempty"`
 	TrendsURL                string             `json:"trends_url,omitempty"`
 	TrendsToken              string             `json:"trends_token,omitempty"`
+	ArchivePath              string             `json:"archive_path,omitempty"`
 	Streams                  []model.StreamSpec `json:"streams"`
 }
 

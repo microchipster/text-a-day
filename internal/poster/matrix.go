@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"go.mau.fi/util/dbutil"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto"
+	"maunium.net/go/mautrix/crypto/attachment"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 	"maunium.net/go/mautrix/sqlstatestore"
@@ -47,6 +49,7 @@ type MatrixPoster struct {
 	dmHandler            func(context.Context, string, string) (string, error)
 	dmStreamHandler      func(context.Context, string, string, func(string) error) error
 	dmRoomHandler        func(string, string)
+	httpClient           *http.Client
 	publicAdmins         []id.UserID
 	dmAdmins             map[id.UserID]struct{}
 
@@ -172,6 +175,7 @@ func NewMatrixPoster(ctx context.Context, homeserver, accessToken, userID, pickl
 		dmRecovery:      map[id.RoomID]id.RoomID{},
 		roomKeyRequests: map[string]pendingRoomKeyRequest{},
 		dmAdmins:        map[id.UserID]struct{}{},
+		httpClient:      &http.Client{Timeout: 45 * time.Second},
 	}
 
 	return poster, nil
@@ -775,6 +779,14 @@ func (p *MatrixPoster) InviteUserToSpace(ctx context.Context, spaceID, userID st
 	return err
 }
 
+func (p *MatrixPoster) SetRoomAvatar(ctx context.Context, roomID, url string) error {
+	if roomID == "" || strings.TrimSpace(url) == "" {
+		return nil
+	}
+	_, err := p.client.SendStateEvent(ctx, id.RoomID(roomID), event.StateRoomAvatar, "", &event.RoomAvatarEventContent{URL: id.ContentURIString(strings.TrimSpace(url))})
+	return err
+}
+
 func (p *MatrixPoster) UserInRoom(ctx context.Context, roomID, userID string) (bool, error) {
 	if roomID == "" || userID == "" {
 		return false, fmt.Errorf("room and user ids are required")
@@ -794,7 +806,18 @@ func (p *MatrixPoster) EnsureDMRoom(ctx context.Context, userID string) (string,
 	return p.ensureDMRoom(ctx, userID, true)
 }
 
+func (p *MatrixPoster) dmRoomName(ctx context.Context) string {
+	resp, err := p.client.GetOwnDisplayName(ctx)
+	if err == nil {
+		if name := strings.TrimSpace(resp.DisplayName); name != "" {
+			return name
+		}
+	}
+	return "textaday"
+}
+
 func (p *MatrixPoster) ensureDMRoom(ctx context.Context, userID string, reuseExisting bool) (string, error) {
+	roomName := p.dmRoomName(ctx)
 	if reuseExisting {
 		p.mu.Lock()
 		var existingRoomID id.RoomID
@@ -809,7 +832,7 @@ func (p *MatrixPoster) ensureDMRoom(ctx context.Context, userID string, reuseExi
 			if !p.isPrivateTwoPersonRoom(ctx, existingRoomID, id.UserID(userID)) {
 				p.retireDMRoom(ctx, existingRoomID)
 			} else {
-				if _, err := p.client.SendStateEvent(ctx, existingRoomID, event.StateRoomName, "", &event.RoomNameEventContent{Name: "Text-a-day"}); err != nil {
+				if _, err := p.client.SendStateEvent(ctx, existingRoomID, event.StateRoomName, "", &event.RoomNameEventContent{Name: roomName}); err != nil {
 					return "", err
 				}
 				if err := p.ensureEncryptionState(ctx, existingRoomID); err != nil {
@@ -821,7 +844,7 @@ func (p *MatrixPoster) ensureDMRoom(ctx context.Context, userID string, reuseExi
 	}
 
 	room, err := p.client.CreateRoom(ctx, &mautrix.ReqCreateRoom{
-		Name:       "Text-a-day",
+		Name:       roomName,
 		Preset:     "private_chat",
 		Visibility: "private",
 		Invite:     []id.UserID{id.UserID(userID)},
@@ -879,7 +902,7 @@ func (p *MatrixPoster) SetDMRoomHandler(handler func(string, string)) {
 	p.mu.Unlock()
 }
 
-func (p *MatrixPoster) Post(ctx context.Context, post model.Post) error {
+func postBody(post model.Post) string {
 	body := ""
 	author := strings.TrimSpace(post.Metadata["author"])
 	if len(post.Messages) > 0 {
@@ -908,11 +931,80 @@ func (p *MatrixPoster) Post(ctx context.Context, post model.Post) error {
 	if body == "" {
 		body = strings.TrimSpace(strings.Join(append([]string{post.Title}, post.Messages...), "\n\n"))
 	}
+	return body
+}
+
+func (p *MatrixPoster) Post(ctx context.Context, post model.Post) error {
+	body := postBody(post)
 	if body == "" {
+		return nil
+	}
+	if imageURL := strings.TrimSpace(post.Metadata["image_url"]); imageURL != "" {
+		if err := p.postImage(ctx, id.RoomID(post.RoomID), imageURL, body); err != nil {
+			return err
+		}
 		return nil
 	}
 	_, err := p.client.SendText(ctx, id.RoomID(post.RoomID), body)
 	return err
+}
+
+func (p *MatrixPoster) postImage(ctx context.Context, roomID id.RoomID, imageURL, caption string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
+	if err != nil {
+		return fmt.Errorf("fetch image: %w", err)
+	}
+	req.Header.Set("User-Agent", "text-a-day-bot/1.0")
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("fetch image: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("fetch image: %s", resp.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 25<<20))
+	if err != nil {
+		return fmt.Errorf("read image: %w", err)
+	}
+	if len(data) == 0 {
+		return errors.New("image is empty")
+	}
+	mimeType := strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
+	if !strings.HasPrefix(mimeType, "image/") {
+		mimeType = http.DetectContentType(data)
+	}
+	if !strings.HasPrefix(mimeType, "image/") {
+		return fmt.Errorf("unexpected image content type %q", mimeType)
+	}
+	content := &event.MessageEventContent{MsgType: event.MsgImage, Body: caption, Info: &event.FileInfo{MimeType: mimeType, Size: len(data)}}
+	encrypted, err := p.stateStore.IsEncrypted(ctx, roomID)
+	if err != nil {
+		return fmt.Errorf("check room encryption: %w", err)
+	}
+	uploadData := data
+	uploadMime := mimeType
+	if encrypted {
+		file := &event.EncryptedFileInfo{EncryptedFile: *attachment.NewEncryptedFile()}
+		file.EncryptInPlace(uploadData)
+		uploadMime = "application/octet-stream"
+		uploadResp, err := p.client.UploadBytes(ctx, uploadData, uploadMime)
+		if err != nil {
+			return fmt.Errorf("upload encrypted image: %w", err)
+		}
+		file.URL = uploadResp.ContentURI.CUString()
+		content.File = file
+	} else {
+		uploadResp, err := p.client.UploadBytes(ctx, uploadData, uploadMime)
+		if err != nil {
+			return fmt.Errorf("upload image: %w", err)
+		}
+		content.URL = uploadResp.ContentURI.CUString()
+	}
+	if _, err := p.client.SendMessageEvent(ctx, roomID, event.EventMessage, content); err != nil {
+		return fmt.Errorf("send image: %w", err)
+	}
+	return nil
 }
 
 func (p *MatrixPoster) PostMessages(ctx context.Context, roomID string, messages []string) error {
