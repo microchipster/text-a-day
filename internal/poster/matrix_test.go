@@ -560,7 +560,7 @@ func TestMatrixPosterDetectsMissingMegolmDeviceShare(t *testing.T) {
 	roomID := id.RoomID("!room")
 	userID := id.UserID("@user:example.com")
 	deviceID := id.DeviceID("USERDEVICE")
-	session, err := crypto.NewOutboundGroupSession(roomID, &event.EncryptionEventContent{Algorithm: id.AlgorithmMegolmV1})
+	session, err := crypto.NewOutboundGroupSession(roomID, &event.EncryptionEventContent{Algorithm: id.AlgorithmMegolmV1}, nil)
 	if err != nil {
 		t.Fatalf("new outbound session: %v", err)
 	}
