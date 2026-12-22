@@ -1136,6 +1136,23 @@ func (s *Service) ensureSpace(ctx context.Context) (string, error) {
 }
 
 func (s *Service) ensureRoom(ctx context.Context, spec model.StreamSpec) (string, error) {
+	roomID, err := s.ensureRoomCore(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	if avatarURL := strings.TrimSpace(spec.Room.AvatarURL); avatarURL != "" {
+		if setter, ok := s.poster.(interface {
+			SetRoomAvatar(context.Context, string, string) error
+		}); ok {
+			if err := setter.SetRoomAvatar(ctx, roomID, avatarURL); err != nil {
+				return "", fmt.Errorf("set room avatar: %w", err)
+			}
+		}
+	}
+	return roomID, nil
+}
+
+func (s *Service) ensureRoomCore(ctx context.Context, spec model.StreamSpec) (string, error) {
 	if spec.Room.RoomID != "" {
 		if spec.Kind == model.StreamKindPublic {
 			roomID, err := s.poster.EnsureRoom(ctx, spec)

@@ -92,6 +92,20 @@ func main() {
 				logger.Fatalf("next: %v", err)
 			}
 			return
+		case "repeat":
+			if len(args) < 2 {
+				logger.Fatalf("usage: textaday -c config repeat <stream-id>")
+			}
+			service, err := app.New(ctx, absoluteConfigOrDefault(configPath), logger)
+			if err != nil {
+				logger.Fatalf("initialize repeat: %v", err)
+			}
+			out, err := service.RepeatStream(ctx, args[1], time.Now().UTC())
+			if err != nil {
+				logger.Fatalf("repeat: %v", err)
+			}
+			fmt.Println(out)
+			return
 		case "streams":
 			if err := runStreams(ctx, logger, previewConfigPath(configPath)); err != nil {
 				logger.Fatalf("streams: %v", err)

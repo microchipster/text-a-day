@@ -21,6 +21,7 @@ const (
 type RoomSpec struct {
 	RoomID      string `json:"room_id"`
 	SpaceID     string `json:"space_id"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
 	Name        string `json:"name"`
 	Topic       string `json:"topic"`
 	Description string `json:"description"`
