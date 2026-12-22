@@ -39,13 +39,21 @@ type onThisDaySelected struct {
 	Text  string `json:"text"`
 	Year  int    `json:"year"`
 	Pages []struct {
-		Title       string `json:"title"`
-		ContentURLs struct {
+		Title         string        `json:"title"`
+		Thumbnail     *historyImage `json:"thumbnail"`
+		OriginalImage *historyImage `json:"originalimage"`
+		ContentURLs   struct {
 			Desktop struct {
 				Page string `json:"page"`
 			} `json:"desktop"`
 		} `json:"content_urls"`
 	} `json:"pages"`
+}
+
+type historyImage struct {
+	Source string `json:"source"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
 }
 
 type onThisDayResponse struct {
@@ -211,6 +219,29 @@ func (s *Service) markHistoryRun(ctx context.Context, spec model.StreamSpec, now
 	return nil
 }
 
+func pickHistoryImage(original, thumbnail *historyImage) string {
+	if original != nil && strings.TrimSpace(original.Source) != "" && original.Width > 0 && original.Height > 0 && original.Width*original.Height <= 12_000_000 {
+		return strings.TrimSpace(original.Source)
+	}
+	if thumbnail != nil && strings.TrimSpace(thumbnail.Source) != "" {
+		src := strings.TrimSpace(thumbnail.Source)
+		// Ask Wikimedia for a larger thumbnail than the default 330px feed image.
+		if strings.Contains(src, "/thumb/") {
+			if idx := strings.Index(src, "px-"); idx > 0 {
+				start := strings.LastIndex(src[:idx], "/")
+				if start >= 0 {
+					src = src[:start+1] + "1280px-" + src[idx+3:]
+				}
+			}
+		}
+		return src
+	}
+	if original != nil {
+		return strings.TrimSpace(original.Source)
+	}
+	return ""
+}
+
 func (s *Service) fetchTodayInHistoryCandidates(ctx context.Context, spec model.StreamSpec, now time.Time, dateKey string) ([]model.Candidate, error) {
 	urlTemplate := strings.TrimSpace(spec.Source.URL)
 	if urlTemplate == "" {
@@ -253,6 +284,8 @@ func (s *Service) fetchTodayInHistoryCandidates(ctx context.Context, spec model.
 		pages := make([]historyPage, 0, len(event.Pages))
 		links := make([]string, 0, len(event.Pages))
 		seenLink := map[string]bool{}
+		imageURL := ""
+		imageTitle := ""
 		for _, page := range event.Pages {
 			link := strings.TrimSpace(page.ContentURLs.Desktop.Page)
 			if link == "" || seenLink[link] {
@@ -261,6 +294,12 @@ func (s *Service) fetchTodayInHistoryCandidates(ctx context.Context, spec model.
 			seenLink[link] = true
 			pages = append(pages, historyPage{Title: page.Title, URL: link})
 			links = append(links, link)
+			if imageURL == "" {
+				imageURL = pickHistoryImage(page.OriginalImage, page.Thumbnail)
+				if imageURL != "" {
+					imageTitle = page.Title
+				}
+			}
 		}
 		body := text
 		if len(links) > 0 {
@@ -276,6 +315,10 @@ func (s *Service) fetchTodayInHistoryCandidates(ctx context.Context, spec model.
 		}
 		if len(links) > 0 {
 			meta["source_url"] = links[0]
+		}
+		if imageURL != "" {
+			meta["image_url"] = imageURL
+			meta["image_title"] = imageTitle
 		}
 		if marshaled, err := json.Marshal(pages); err == nil {
 			meta["pages"] = string(marshaled)

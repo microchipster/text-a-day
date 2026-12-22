@@ -977,7 +977,12 @@ func (p *MatrixPoster) postImage(ctx context.Context, roomID id.RoomID, imageURL
 	if !strings.HasPrefix(mimeType, "image/") {
 		return fmt.Errorf("unexpected image content type %q", mimeType)
 	}
-	content := &event.MessageEventContent{MsgType: event.MsgImage, Body: caption, Info: &event.FileInfo{MimeType: mimeType, Size: len(data)}}
+	content := &event.MessageEventContent{
+		MsgType:  event.MsgImage,
+		Body:     caption,
+		FileName: shortImageFilename(imageURL, mimeType),
+		Info:     &event.FileInfo{MimeType: mimeType, Size: len(data)},
+	}
 	encrypted, err := p.stateStore.IsEncrypted(ctx, roomID)
 	if err != nil {
 		return fmt.Errorf("check room encryption: %w", err)
