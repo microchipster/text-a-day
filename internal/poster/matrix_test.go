@@ -879,6 +879,10 @@ func TestMatrixPosterRoutesAdminDMToManagementHandler(t *testing.T) {
 			Content: event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgText, Body: "help"}},
 		})
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && (managementCalls != 0 || privateCalls != 2 || len(bodies) != 2) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if managementCalls != 0 || privateCalls != 2 {
 		t.Fatalf("unexpected handler calls: management=%d private=%d", managementCalls, privateCalls)
 	}
