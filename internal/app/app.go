@@ -1759,6 +1759,12 @@ func (s *Service) FormatCommand(ctx context.Context, input string) (string, erro
 func (s *Service) FormatCommandStream(ctx context.Context, input string, send func(string) error) (string, error) {
 	s.logger.Printf("control plane: handling command %q (streamed=%t)", input, send != nil)
 	start := time.Now()
+	if reply, ok := faqReply(input); ok && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(input)), "help") {
+		if send != nil {
+			_ = send(reply)
+		}
+		return reply, nil
+	}
 	out, err := s.manager.HandleStream(ctx, input, time.Now().UTC(), send)
 	if err != nil {
 		s.logger.Printf("control plane: command %q finished with error in %v: %v", input, time.Since(start), err)
@@ -1871,6 +1877,9 @@ func (s *Service) FormatDMCommandStream(ctx context.Context, userID, input strin
 	}
 	s.logger.Printf("control plane: handling DM command %q for %s (streamed=%t)", input, userID, send != nil)
 	start := time.Now()
+	if reply, ok := faqReply(input); ok && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(input)), "help") {
+		return reply, nil
+	}
 	prepared, immediate, err := s.prepareNonAdminDMCommand(ctx, userID, input)
 	if err != nil {
 		return "", err

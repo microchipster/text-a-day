@@ -298,6 +298,7 @@ func (h *Handler) help() string {
 		"join <id> <user-id> - invite a user to a public stream and its shared space",
 		"histogram <path> - set the histogram for your private word stream (DM only)",
 		"source <id> <kind> <path> - attach or replace a source for a stream",
+		"submit <quote> — <author> - submit a quote for review (DM)",
 	}, "\n")
 }
 
