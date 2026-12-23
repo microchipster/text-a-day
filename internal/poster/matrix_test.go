@@ -27,6 +27,24 @@ import (
 	"textaday/internal/model"
 )
 
+func writeMatrixNotFound(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusNotFound)
+	_ = json.NewEncoder(w).Encode(map[string]string{"errcode": "M_NOT_FOUND", "error": "Not found"})
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("condition not reached before timeout")
+}
+
 func TestMatrixPosterPostsMessage(t *testing.T) {
 	var gotBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -138,6 +156,8 @@ func TestMatrixPosterCreatesRoom(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
 			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/directory/room/"):
+			writeMatrixNotFound(w)
 		case r.Method == http.MethodPost && r.URL.Path == "/_matrix/client/v3/createRoom":
 			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
 				t.Fatalf("decode body: %v", err)
@@ -215,6 +235,8 @@ func TestMatrixPosterAdoptsExistingPublicRoomAlias(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!existing-room"})
 		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/state/m.room.canonical_alias/"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$alias"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.power_levels/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"users": map[string]int{}})
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.encryption/"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"algorithm": "m.megolm.v1.aes-sha2"})
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.history_visibility/"):
@@ -257,8 +279,7 @@ func TestMatrixPosterReplacesStalePublicRoom(t *testing.T) {
 		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/state/m.room.canonical_alias/"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$alias"})
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.power_levels/"):
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]string{"errcode": "M_NOT_FOUND", "error": "Event not found"})
+			writeMatrixNotFound(w)
 		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/directory/room/"):
 			deletedAlias = true
 			_ = json.NewEncoder(w).Encode(map[string]string{})
@@ -355,8 +376,9 @@ func TestMatrixPosterReplacesStalePublicSpace(t *testing.T) {
 		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/state/m.room.canonical_alias/"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$alias"})
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.power_levels/"):
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]string{"errcode": "M_NOT_FOUND", "error": "Event not found"})
+			writeMatrixNotFound(w)
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/state/m.room.name/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$name"})
 		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/directory/room/"):
 			deletedAlias = true
 			_ = json.NewEncoder(w).Encode(map[string]string{})
@@ -391,7 +413,7 @@ func TestMatrixPosterRepairsPinnedPublicRoom(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
 			_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "@bot:example.com", "device_id": "DEVICE"})
 		case strings.Contains(r.URL.Path, "/directory/room/") && r.Method == http.MethodGet:
-			w.WriteHeader(http.StatusNotFound)
+			writeMatrixNotFound(w)
 		case strings.Contains(r.URL.Path, "/directory/room/") && r.Method == http.MethodPut:
 			_ = json.NewEncoder(w).Encode(map[string]string{"room_id": "!room"})
 		case strings.Contains(r.URL.Path, "/state/m.room.power_levels/") && r.Method == http.MethodGet:
@@ -442,6 +464,7 @@ func TestMatrixPosterRepairsPinnedPublicRoom(t *testing.T) {
 
 func TestMatrixPosterHandlesManagementCommand(t *testing.T) {
 	var gotBody map[string]any
+	var sent atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
@@ -450,6 +473,7 @@ func TestMatrixPosterHandlesManagementCommand(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
 				t.Fatalf("decode body: %v", err)
 			}
+			sent.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$event"})
 		default:
 			http.NotFound(w, r)
@@ -478,6 +502,7 @@ func TestMatrixPosterHandlesManagementCommand(t *testing.T) {
 		Type:    event.EventMessage,
 		Content: event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgText, Body: "help"}},
 	})
+	waitForCondition(t, 2*time.Second, func() bool { return sent.Load() > 0 })
 	if gotBody["body"] != "help output" {
 		t.Fatalf("unexpected body: %v", gotBody)
 	}
@@ -485,6 +510,7 @@ func TestMatrixPosterHandlesManagementCommand(t *testing.T) {
 
 func TestMatrixPosterDiscoversAndPersistsPrivateDM(t *testing.T) {
 	var gotBody map[string]any
+	var sent atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/_matrix/client/v3/account/whoami":
@@ -493,6 +519,7 @@ func TestMatrixPosterDiscoversAndPersistsPrivateDM(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
 				t.Fatalf("decode body: %v", err)
 			}
+			sent.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$event"})
 		default:
 			http.NotFound(w, r)
@@ -532,6 +559,7 @@ func TestMatrixPosterDiscoversAndPersistsPrivateDM(t *testing.T) {
 	if gotUserID != "@user:example.com" {
 		t.Fatalf("persisted user ID = %q", gotUserID)
 	}
+	waitForCondition(t, 2*time.Second, func() bool { return sent.Load() > 0 })
 	if gotBody["body"] != "help output" {
 		t.Fatalf("unexpected reply: %v", gotBody)
 	}

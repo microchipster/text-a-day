@@ -40,6 +40,7 @@ type Config struct {
 	TrendsURL                string             `json:"trends_url,omitempty"`
 	TrendsToken              string             `json:"trends_token,omitempty"`
 	ArchivePath              string             `json:"archive_path,omitempty"`
+	GutenbergPoolPath        string             `json:"gutenberg_pool_path,omitempty"`
 	Streams                  []model.StreamSpec `json:"streams"`
 }
 

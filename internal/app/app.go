@@ -45,6 +45,7 @@ type Service struct {
 	feeds            map[string]feeds.Source
 	textADay         *textadayfeed.Engine
 	archive          *archive.Store
+	gutenbergPool    string
 	manager          *management.Handler
 	location         *time.Location
 	configPath       string
@@ -110,6 +111,10 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 			logger.Printf("archive unavailable at %s: %v", archivePath, openErr)
 		}
 	}
+	gutenbergPoolPath := strings.TrimSpace(cfg.GutenbergPoolPath)
+	if gutenbergPoolPath == "" {
+		gutenbergPoolPath = filepath.Join(cfg.DataDir, "text_pool.db")
+	}
 	svc := &Service{
 		logger:           logger,
 		config:           cfg,
@@ -119,6 +124,7 @@ func New(ctx context.Context, configPath string, logger *log.Logger) (*Service, 
 		feeds:            map[string]feeds.Source{},
 		textADay:         textADay,
 		archive:          archiveStore,
+		gutenbergPool:    gutenbergPoolPath,
 		location:         loc,
 		configPath:       configPath,
 	}
@@ -387,6 +393,14 @@ func (s *Service) RunStream(ctx context.Context, streamID string, now time.Time)
 		res, err = s.runTodayInHistory(ctx, spec, now)
 	} else {
 		res, err = s.runStream(ctx, spec, now)
+	}
+	if err != nil && s.isTextADay(spec) {
+		if fallbackRes, fallbackErr := s.runGutenbergPoolFallback(ctx, spec, now); fallbackErr == nil {
+			s.logger.Printf("stream %s: primary run failed (%v); used Gutenberg pool fallback", streamID, err)
+			return fallbackRes, nil
+		} else {
+			s.logger.Printf("stream %s: Gutenberg pool fallback failed: %v", streamID, fallbackErr)
+		}
 	}
 	if err != nil && s.archive != nil && s.supportsArchiveFallback(spec) {
 		if fallbackRes, fallbackErr := s.runArchiveFallback(ctx, spec, now); fallbackErr == nil {
@@ -830,6 +844,87 @@ func (s *Service) runStream(ctx context.Context, spec model.StreamSpec, now time
 	}
 	s.logger.Printf("stream %s: posted candidate %s to room %s", spec.ID, choice.ItemID, roomID)
 	return fmt.Sprintf("posted %s to %s (%s)", spec.ID, roomID, choice.ItemID), nil
+}
+
+func (s *Service) runGutenbergPoolFallback(ctx context.Context, spec model.StreamSpec, now time.Time) (string, error) {
+	if strings.TrimSpace(s.gutenbergPool) == "" {
+		return "", fmt.Errorf("gutenberg pool path is not configured")
+	}
+	if _, err := os.Stat(s.gutenbergPool); err != nil {
+		return "", fmt.Errorf("gutenberg pool unavailable at %s: %w", s.gutenbergPool, err)
+	}
+	candidates, err := feeds.LoadGutenbergPool(ctx, s.gutenbergPool)
+	if err != nil {
+		return "", err
+	}
+	recent := s.store.RecentSelections(spec.ID, 10000)
+	seenItem := map[string]struct{}{}
+	seenFingerprint := map[string]struct{}{}
+	for _, rec := range recent {
+		if rec.ItemID != "" {
+			seenItem[rec.ItemID] = struct{}{}
+		}
+		if rec.ContentFingerprint != "" {
+			seenFingerprint[rec.ContentFingerprint] = struct{}{}
+		}
+	}
+	var choice model.Candidate
+	found := false
+	for _, candidate := range candidates {
+		if _, ok := seenItem[candidate.ItemID]; ok {
+			continue
+		}
+		if fp := candidate.Fingerprint(); fp != "" {
+			if _, ok := seenFingerprint[fp]; ok {
+				continue
+			}
+		}
+		choice = candidate
+		found = true
+		break
+	}
+	if !found {
+		return "", fmt.Errorf("no unused Gutenberg pool passage for stream %q", spec.ID)
+	}
+	roomID, err := s.ensureRoom(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	raw := rawCandidate(spec, choice)
+	rendered := renderCandidate(spec, raw, now)
+	post := rendered.AsPost(spec.ID, roomID)
+	if err := s.poster.Post(ctx, post); err != nil {
+		return "", err
+	}
+	rec := model.SelectionRecord{
+		StreamID:           spec.ID,
+		RoomID:             roomID,
+		SourceID:           "gutenberg-pool",
+		ItemID:             raw.ItemID,
+		ContentFingerprint: raw.Fingerprint(),
+		Title:              raw.Title,
+		Body:               raw.Body,
+		Messages:           append([]string(nil), raw.Messages...),
+		Status:             "shown",
+		Reason:             "gutenberg pool fallback",
+		SelectedAt:         now.UTC(),
+		ShownAt:            now.UTC(),
+		Weight:             raw.Weight,
+		Metadata:           raw.Metadata,
+	}
+	if err := s.store.RecordSelection(rec); err != nil {
+		return "", err
+	}
+	state := s.store.StreamState(spec.ID)
+	state.StreamID = spec.ID
+	state.RoomID = roomID
+	state.SpaceID = spec.Room.SpaceID
+	state.LastRunAt = now.UTC()
+	state.LastItemID = raw.ItemID
+	if err := s.store.UpdateStreamState(state); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("posted %s to %s (%s)", spec.ID, roomID, raw.ItemID), nil
 }
 
 func (s *Service) supportsArchiveFallback(spec model.StreamSpec) bool {

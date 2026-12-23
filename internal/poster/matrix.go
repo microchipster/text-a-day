@@ -500,13 +500,14 @@ func (p *MatrixPoster) EnsureRoom(ctx context.Context, spec model.StreamSpec) (s
 		resolved, err := p.client.ResolveAlias(ctx, roomAlias)
 		if err == nil {
 			roomID := resolved.RoomID.String()
-			if err := p.reconcilePublicRoom(ctx, roomID, roomAlias); err != nil {
-				if !errors.Is(err, mautrix.MNotFound) {
-					return "", err
+			if reconcileErr := p.reconcilePublicRoom(ctx, roomID, roomAlias); reconcileErr != nil {
+				if !errors.Is(reconcileErr, mautrix.MNotFound) {
+					return "", reconcileErr
 				}
 				if _, deleteErr := p.client.DeleteAlias(ctx, roomAlias); deleteErr != nil && !errors.Is(deleteErr, mautrix.MNotFound) {
 					return "", fmt.Errorf("remove stale public room alias %s: %w", roomAlias, deleteErr)
 				}
+				err = mautrix.MNotFound
 			} else {
 				if err := p.ensureStreamRoomState(ctx, id.RoomID(roomID)); err != nil {
 					return "", err
@@ -667,12 +668,12 @@ func (p *MatrixPoster) reconcilePublicRoom(ctx context.Context, roomID string, a
 		}
 	}
 	p.mu.Unlock()
-	if len(admins) == 0 {
-		return nil
-	}
 	levels := &event.PowerLevelsEventContent{}
 	if err := p.client.StateEvent(ctx, room, event.StatePowerLevels, "", levels); err != nil {
 		return fmt.Errorf("read power levels for %s: %w", room, err)
+	}
+	if len(admins) == 0 {
+		return nil
 	}
 	changed := false
 	for _, admin := range admins {
