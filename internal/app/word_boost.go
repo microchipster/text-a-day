@@ -41,17 +41,24 @@ func (s *Service) wordBoostEndpoints() (string, []aiEndpoint) {
 
 func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec, candidate model.Candidate) (model.Candidate, bool, error) {
 	var usedDictionaryExample bool
-	if strings.TrimSpace(candidate.Metadata["sentence"]) == "" {
+	if !wordSentenceLooksComplete(candidate.Metadata["sentence"]) {
 		if examples := strings.TrimSpace(candidate.Metadata["examples"]); examples != "" {
 			items := strings.Split(examples, "\n")
-			if first := strings.TrimSpace(items[0]); first != "" {
+			for index, item := range items {
+				first := strings.TrimSpace(item)
+				if first == "" || !wordSentenceLooksComplete(first) {
+					continue
+				}
 				boosted := candidate
 				boosted.Metadata = cloneMetadata(candidate.Metadata)
 				boosted.Metadata["sentence"] = first
 				remaining := make([]string, 0, len(items)-1)
-				for _, item := range items[1:] {
-					if item = strings.TrimSpace(item); item != "" {
-						remaining = append(remaining, item)
+				for i, other := range items {
+					if i == index {
+						continue
+					}
+					if other = strings.TrimSpace(other); other != "" {
+						remaining = append(remaining, other)
 					}
 				}
 				if len(remaining) == 0 {
@@ -62,10 +69,11 @@ func (s *Service) boostWordCandidate(ctx context.Context, spec model.StreamSpec,
 				s.logf("word sentence boost skipped word=%q using dictionary example", candidate.Title)
 				candidate = boosted
 				usedDictionaryExample = true
+				break
 			}
 		}
 	}
-	if strings.TrimSpace(candidate.Metadata["sentence"]) != "" {
+	if wordSentenceLooksComplete(candidate.Metadata["sentence"]) {
 		return s.fillWordMetadata(ctx, spec, candidate, usedDictionaryExample)
 	}
 	apiKey, endpoints := s.wordBoostEndpoints()
@@ -433,6 +441,26 @@ func recoverTruncatedSentence(raw string) string {
 	return strings.TrimSpace(value)
 }
 
+func wordSentenceLooksComplete(sentence string) bool {
+	sentence = strings.TrimSpace(sentence)
+	if sentence == "" {
+		return false
+	}
+	sentence = strings.TrimRight(sentence, " \t\n\r\"'”’)]}")
+	if sentence == "" {
+		return false
+	}
+	if strings.HasSuffix(sentence, "…") {
+		return true
+	}
+	switch sentence[len(sentence)-1] {
+	case '.', '!', '?':
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizeWordSentence(sentence string) string {
 	sentence = strings.TrimSpace(sentence)
 	sentence = strings.Trim(sentence, "`\"“”'")
@@ -494,10 +522,11 @@ func formatWordBody(candidate model.Candidate) string {
 	if etymology := strings.TrimSpace(metadata["etymology"]); etymology != "" {
 		sections = append(sections, wordSection("Etymology", etymology))
 	}
-	if sentence != "" {
+	sentenceComplete := wordSentenceLooksComplete(sentence)
+	if sentence != "" && sentenceComplete {
 		sections = append(sections, wordSection("Example sentence", sentence))
 	}
-	if source := strings.TrimSpace(metadata["example_source"]); source != "" {
+	if source := strings.TrimSpace(metadata["example_source"]); source != "" && sentenceComplete {
 		sections = append(sections, wordSection("Source", source))
 	}
 	if thesaurus := formatThesaurus(metadata); thesaurus != "" {

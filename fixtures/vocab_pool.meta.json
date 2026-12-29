@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-09T03:55:32+00:00",
+  "generated_at": "2026-12-29T18:02:20+00:00",
   "generator": "tools/vocabseed/build.py",
   "limit": 20000,
   "entries": 20000,
@@ -231,8 +231,8 @@
     "extended": 8000,
     "deep": 10000
   },
-  "with_example": 6734,
-  "with_example_pct": 33.7,
+  "with_example": 7631,
+  "with_example_pct": 38.2,
   "zipf_bands": {
     "1": 5825,
     "2": 1463,

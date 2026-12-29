@@ -76,14 +76,35 @@ def _strip_boilerplate(text: str) -> str:
 
 
 def _sentences(text: str):
+    # Project Gutenberg texts hard-wrap paragraphs at line ends. Join wrapped
+    # lines back into paragraphs before splitting sentences, otherwise most
+    # harvested "sentences" end mid-clause at a line break.
+    block: list[str] = []
+    blocks: list[str] = []
     for line in text.splitlines():
-        line = line.strip()
-        if not line or len(line) < 20:
+        stripped = line.strip()
+        if stripped:
+            if not HEADER_JUNK.match(stripped):
+                block.append(stripped)
             continue
-        for sentence in SENT_SPLIT.split(line):
+        if block:
+            blocks.append(" ".join(block))
+            block = []
+    if block:
+        blocks.append(" ".join(block))
+    for paragraph in blocks:
+        paragraph = re.sub(r"\s+", " ", paragraph).strip()
+        if len(paragraph) < 20:
+            continue
+        for sentence in SENT_SPLIT.split(paragraph):
             sentence = re.sub(r"\s+", " ", sentence).strip()
-            if 8 <= len(sentence.split()) <= 28 and SENT_OK.match(sentence):
-                yield sentence
+            if not 8 <= len(sentence.split()) <= 28:
+                continue
+            if not SENT_OK.match(sentence):
+                continue
+            if not re.search(r'[.!?]["\'\u201d\u2019)\]]*$', sentence):
+                continue
+            yield sentence
 
 
 def ensure_books(cache_dir: Path, spec: dict, offline: bool = False,
