@@ -464,12 +464,7 @@ func (s *Service) refreshWordCandidate(ctx context.Context, spec model.StreamSpe
 		if current.ItemID != cached.ItemID && normalizeWordTitle(current.Title) != word {
 			continue
 		}
-		metadata := cloneMetadata(current.Metadata)
-		for key, value := range cached.Metadata {
-			if strings.TrimSpace(value) != "" {
-				metadata[key] = value
-			}
-		}
+		metadata := mergeRefreshedWordMetadata(current.Metadata, cached.Metadata)
 		cached.Metadata = metadata
 		if meaning := firstWordMetadata(metadata, "meaning", "definition"); meaning != "" || strings.TrimSpace(metadata["sentence"]) != "" {
 			parts := make([]string, 0, 2)
@@ -484,6 +479,25 @@ func (s *Service) refreshWordCandidate(ctx context.Context, spec model.StreamSpe
 		return cached, nil
 	}
 	return model.Candidate{}, fmt.Errorf("Word item %q is no longer present in source", cached.ItemID)
+}
+
+func mergeRefreshedWordMetadata(current, cached map[string]string) map[string]string {
+	metadata := cloneMetadata(current)
+	for key, value := range cached {
+		if strings.TrimSpace(value) != "" {
+			metadata[key] = value
+		}
+	}
+	// Source examples may have been repaired since the item was first posted.
+	// Never let an incomplete cached example hide a complete fresh one.
+	currentSentence := strings.TrimSpace(current["sentence"])
+	if currentSentence != "" && wordSentenceLooksComplete(currentSentence) && !wordSentenceLooksComplete(metadata["sentence"]) {
+		metadata["sentence"] = currentSentence
+		if source := strings.TrimSpace(current["example_source"]); source != "" {
+			metadata["example_source"] = source
+		}
+	}
+	return metadata
 }
 
 func normalizeWordTitle(value string) string {

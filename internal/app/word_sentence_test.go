@@ -34,3 +34,16 @@ func TestFormatWordBodyHidesIncompleteSentence(t *testing.T) {
 		t.Fatalf("incomplete sentence leaked into body: %q", body)
 	}
 }
+
+func TestMergeRefreshedWordMetadataRepairsIncompleteSentence(t *testing.T) {
+	merged := mergeRefreshedWordMetadata(
+		map[string]string{"sentence": "He girded himself for the fight.", "example_source": "Book"},
+		map[string]string{"sentence": "He girded himself for the", "example_source": "Old Book", "pronunciation": "/ɡɜːrd/"},
+	)
+	if merged["sentence"] != "He girded himself for the fight." || merged["example_source"] != "Book" {
+		t.Fatalf("incomplete cached sentence was not repaired: %+v", merged)
+	}
+	if merged["pronunciation"] != "/ɡɜːrd/" {
+		t.Fatalf("cached enrichment was lost: %+v", merged)
+	}
+}
